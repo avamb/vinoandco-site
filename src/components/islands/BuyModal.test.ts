@@ -58,13 +58,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function open(sessions: FeedSession[]) {
+// The funnel dedupes per event and session for the whole module (one page view), so a test
+// that needs fresh beacons uses its own event and session ids.
+function open(sessions: FeedSession[], ids: { eventId?: string; sessionId?: string } = {}) {
+  const eventId = ids.eventId ?? 'e1';
+  const sessionId = ids.sessionId ?? 's1';
+  document.getElementById('buy')!.dataset.session = sessionId;
   // Astro's .svelte typings describe the Astro wrapper, not the Svelte component.
   component = mount(BuyModal as unknown as Component<Record<string, unknown>>, {
     target: document.getElementById('root')!,
     props: {
-      t: ru.modal, lang: 'ru', intl: 'ru-RU', eventId: 'e1', eventName: 'Премьера', eventPath: '/event/premera/', sessions,
-      apiBase: 'https://api.test', feedToken: 'tok', returnUrl: 'https://new.vinoandco.events/order-status/', sessionId: 's1',
+      t: ru.modal, lang: 'ru', intl: 'ru-RU', eventId, eventName: 'Премьера', eventPath: '/event/premera/', sessions,
+      apiBase: 'https://api.test', feedToken: 'tok', returnUrl: 'https://new.vinoandco.events/order-status/', sessionId,
     },
   });
   flushSync();
@@ -99,10 +104,26 @@ describe('BuyModal', () => {
     expect($('.vino-booking-summary').textContent).toContain('Билет');
     expect($('.vino-booking-summary').textContent).toContain('290');
     expect($('#vino-field-phone').getAttribute('placeholder')).toBe('+972');
-    // the funnel counts the session and the chosen tickets, without consent
-    const steps = calls.filter((c) => c.url.endsWith('/v1/public/funnel')).map((c) => c.body.step);
-    expect(steps).toEqual(['session_open', 'seats_chosen']);
-    expect(calls.find((c) => c.url.endsWith('/funnel'))!.body.surface).toBe('external_site');
+    // the funnel counts the click on "Buy ticket", the session and the chosen tickets, without consent
+    const beacons = calls.filter((c) => c.url.endsWith('/v1/public/funnel'));
+    expect(beacons.map((c) => c.body.step)).toEqual(['tickets_click', 'session_open', 'seats_chosen']);
+    expect(beacons.every((c) => c.body.surface === 'external_site')).toBe(true);
+    expect(beacons[0].body.session_id).toBeUndefined();
+    expect(beacons[1].body.session_id).toBe('s1');
+  });
+
+  it('a click on "Buy ticket" sends tickets_click before the session opens, and only once per page view', async () => {
+    open([session([tier()], { id: 's2' })], { eventId: 'e2', sessionId: 's2' });
+    await settle();
+    // a second press on the same button in the same page view adds no beacon
+    $<HTMLElement>('#buy').click();
+    flushSync();
+    await settle();
+    const beacons = calls.filter((c) => c.url.endsWith('/v1/public/funnel'));
+    expect(beacons.map((c) => c.body.step)).toEqual(['tickets_click', 'session_open', 'seats_chosen']);
+    expect(beacons[0].body).toMatchObject({ event_id: 'e2', surface: 'external_site' });
+    expect(beacons[0].body.session_id).toBeUndefined();
+    expect(beacons[1].body).toMatchObject({ event_id: 'e2', session_id: 's2' });
   });
 
   it('with several categories starts with "Select ticket" and hides a sold-out one', async () => {

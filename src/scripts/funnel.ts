@@ -1,6 +1,6 @@
 /**
- * The platform's own sales funnel (spec 50, spec 62 §8.2): view, session_open,
- * seats_chosen. It stores no visitor data and sets no cookie, so it runs
+ * The platform's own sales funnel (spec 50, spec 62 §8.2): view, tickets_click,
+ * session_open, seats_chosen. It stores no visitor data and sets no cookie, so it runs
  * without cookie consent. Each step is sent at most once per event and
  * session per page view. The surface `external_site` is pending on the
  * platform (П-21); until then the platform answers 204 and does not count it.
@@ -19,7 +19,7 @@ function utm(): { utm_source?: string; utm_campaign?: string } {
   }
 }
 
-export function funnelStep(client: ArenaClient, step: 'view' | 'session_open' | 'seats_chosen', eventId: string, sessionId?: string) {
+export function funnelStep(client: ArenaClient, step: 'view' | 'tickets_click' | 'session_open' | 'seats_chosen', eventId: string, sessionId?: string) {
   const key = `${step}:${eventId}:${sessionId ?? ''}`;
   if (sent.has(key)) return;
   sent.add(key);

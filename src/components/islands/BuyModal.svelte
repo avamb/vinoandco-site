@@ -375,6 +375,7 @@
       const el = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-vino-buy]');
       if (!el || (el as HTMLButtonElement).disabled) return;
       e.preventDefault();
+      funnelStep(client, 'tickets_click', eventId);
       void openFor(el.dataset.session || sessionId);
     };
     const onKey = (e: KeyboardEvent) => {
