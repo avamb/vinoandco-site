@@ -20,7 +20,7 @@
   import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, isPromoError, nav, type ErrorKey } from '../../lib/purchase.ts';
   import { readConsent } from '../../scripts/consent.ts';
   import { trackAddToCart, trackBeginCheckout } from '../../scripts/analytics.ts';
-  import { setAdvancedMatching } from '../../scripts/tracking.ts';
+  import { setAdvancedMatching } from '../../scripts/matching.ts';
   import { funnelSessionOpen, funnelStep } from '../../scripts/funnel.ts';
 
   type Strings = {
