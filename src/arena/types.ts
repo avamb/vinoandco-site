@@ -225,6 +225,14 @@ export interface Attribution {
   utm_campaign?: string;
   utm_content?: string;
   utm_term?: string;
+  /** Ad placement (`placement` param of the link, e.g. Instagram_Reels). */
+  placement?: string;
+  /** Ad campaign id (`campaign_id` param). */
+  campaign_id?: string;
+  /** Ad set id (`adset_id` param). */
+  adset_id?: string;
+  /** Ad id (`ad_id` param). */
+  ad_id?: string;
   /** RFC 3339 time of the landing. */
   landed_at?: string;
   /** First touch of the visit (ref, utm_source, utm_campaign, landed_at). */

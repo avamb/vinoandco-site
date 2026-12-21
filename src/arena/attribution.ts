@@ -11,6 +11,8 @@ import type { Attribution } from './types.ts';
 export const ATTRIBUTION_KEY = 'arena_attribution';
 
 const UTM = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'] as const;
+const AD = ['placement', 'campaign_id', 'adset_id', 'ad_id'] as const;
+const KEYS = [...UTM, ...AD] as const;
 const MAX = 200;
 
 export const ATTRIBUTION_TTL_DAYS = 30;
@@ -39,7 +41,7 @@ export function attributionFromUrl(url: URL, now: Date = new Date()): Attributio
   const a: Attribution = {};
   const ref = clean(q.get('sl')) ?? clean(q.get('ref'));
   if (ref) a.ref = ref;
-  for (const k of UTM) {
+  for (const k of KEYS) {
     const v = clean(q.get(k));
     if (v) a[k] = v;
   }
