@@ -70,9 +70,16 @@ export interface MatchInput {
 /** Lower case, trimmed; empty stays empty. */
 const lower = (v: string | undefined) => (v ?? '').trim().toLowerCase();
 
-/** Digits only, no plus, no leading zeros (the number must carry its country code). */
+/** Digits only, no plus. A number without a country code gets the default one (972, Israel). Under 7 digits is not sent. */
 function normPhone(v: string | undefined) {
-  return (v ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  const raw = (v ?? '').trim();
+  const digits = raw.replace(/\D/g, '');
+  let out: string;
+  if (raw.startsWith('+') || raw.startsWith('00')) out = digits.replace(/^0+/, '');
+  else if (digits.startsWith('972')) out = digits;
+  else if (digits.startsWith('0')) out = '972' + digits.replace(/^0/, '');
+  else out = digits ? '972' + digits : '';
+  return out.length >= 7 ? out : '';
 }
 
 /** Values for fbq('init', id, {...}): normalized, empty ones left out. The pixel hashes them itself. */
