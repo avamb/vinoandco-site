@@ -9,7 +9,7 @@ function consent(granted: boolean) {
 
 async function load() {
   vi.resetModules();
-  return import('./tracking.ts');
+  return import('./matching.ts');
 }
 
 beforeEach(() => {
