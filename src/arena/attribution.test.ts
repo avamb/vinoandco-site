@@ -28,6 +28,19 @@ describe('long-lived attribution', () => {
     expect(readAttribution(mem(), local, new Date('2026-12-01T10:00:01Z'))).toBeNull();
     expect(local.m.has(ATTRIBUTION_KEY)).toBe(false);
   });
+  it('ad placement and ids from the link are kept', () => {
+    const a = captureAttribution(new URL('https://x/?utm_source=ig&placement=Instagram_Reels&campaign_id=1&adset_id=2&ad_id=3'), mem(), t0)!;
+    expect(a.utm_source).toBe('ig');
+    expect(a.placement).toBe('Instagram_Reels');
+    expect(a.campaign_id).toBe('1');
+    expect(a.adset_id).toBe('2');
+    expect(a.ad_id).toBe('3');
+  });
+  it('a value longer than 200 characters is cut', () => {
+    const long = 'a'.repeat(300);
+    const a = captureAttribution(new URL(`https://x/?placement=${long}`), mem(), t0)!;
+    expect(a.placement).toHaveLength(200);
+  });
   it('fbclid without labels becomes facebook/fbclid', () => {
     const a = captureAttribution(new URL('https://x/?fbclid=abc'), mem(), t0)!;
     expect(a.utm_source).toBe('facebook');
