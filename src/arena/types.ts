@@ -379,7 +379,7 @@ export interface FunnelBeacon {
   feed_token: string;
   event_id: string;
   session_id?: string;
-  step: 'view' | 'session_open' | 'seats_chosen';
+  step: 'view' | 'tickets_click' | 'session_open' | 'seats_chosen';
   surface: 'external_site' | 'widget' | 'hosted_page' | 'tickets_page';
   utm_source?: string;
   utm_campaign?: string;
