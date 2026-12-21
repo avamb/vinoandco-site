@@ -19,6 +19,7 @@ declare global {
 }
 
 let loaded = false;
+let pixelId = '';
 
 function loadScript(src: string) {
   const s = document.createElement('script');
@@ -51,9 +52,60 @@ function loadPixel(id: string) {
   fbq.version = '2.0';
   window.fbq = fbq;
   window._fbq = fbq;
+  pixelId = id;
   loadScript('https://connect.facebook.net/en_US/fbevents.js');
   fbq('init', id);
   fbq('track', 'PageView');
+}
+
+export interface MatchInput {
+  email?: string;
+  phone?: string;
+  /** One full-name field: split at the first space into first and last name. */
+  fullName?: string;
+  firstName?: string;
+  lastName?: string;
+}
+
+/** Lower case, trimmed; empty stays empty. */
+const lower = (v: string | undefined) => (v ?? '').trim().toLowerCase();
+
+/** Digits only, no plus, no leading zeros (the number must carry its country code). */
+function normPhone(v: string | undefined) {
+  return (v ?? '').replace(/\D/g, '').replace(/^0+/, '');
+}
+
+/** Values for fbq('init', id, {...}): normalized, empty ones left out. The pixel hashes them itself. */
+export function normalizeMatch(input: MatchInput): Record<string, string> {
+  let fn = lower(input.firstName);
+  let ln = lower(input.lastName);
+  if (!fn && !ln && input.fullName) {
+    const full = input.fullName.trim().replace(/\s+/g, ' ');
+    const i = full.indexOf(' ');
+    fn = lower(i < 0 ? full : full.slice(0, i));
+    ln = i < 0 ? '' : lower(full.slice(i + 1));
+  }
+  const out: Record<string, string> = {};
+  const em = lower(input.email);
+  const ph = normPhone(input.phone);
+  if (em) out.em = em;
+  if (ph) out.ph = ph;
+  if (fn) out.fn = fn;
+  if (ln) out.ln = ln;
+  return out;
+}
+
+/**
+ * Manual advanced matching: repeats init of the SAME pixel with the buyer's
+ * details. No call without consent, without a loaded pixel, or with nothing to send.
+ */
+export function setAdvancedMatching(input: MatchInput) {
+  if (!trackingAllowed() || typeof window.fbq !== 'function') return;
+  const id = pixelId || document.body?.dataset.metaPixelId || '';
+  if (!id) return;
+  const data = normalizeMatch(input);
+  if (Object.keys(data).length === 0) return;
+  window.fbq('init', id, data);
 }
 
 function start() {

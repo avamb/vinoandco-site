@@ -20,6 +20,7 @@
   import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, isPromoError, nav, type ErrorKey } from '../../lib/purchase.ts';
   import { readConsent } from '../../scripts/consent.ts';
   import { trackAddToCart, trackBeginCheckout } from '../../scripts/analytics.ts';
+  import { setAdvancedMatching } from '../../scripts/tracking.ts';
   import { funnelSessionOpen, funnelStep } from '../../scripts/funnel.ts';
 
   type Strings = {
@@ -314,6 +315,10 @@
     return body;
   }
 
+  function matchBuyer() {
+    setAdvancedMatching({ email, phone, fullName });
+  }
+
   async function pay() {
     stepError = '';
     fieldErrors = {};
@@ -338,6 +343,7 @@
     }
     if (!tier || !session) return;
     paying = true;
+    matchBuyer();
     const body = buildRequest();
     const key = keys.keyFor(body);
     try {
@@ -437,15 +443,15 @@
           <p class="vino-modal-timer">{t.timer}</p>
           <div class="vino-modal-field">
             <label for="vino-field-fullname">{t.fullName} <span class="vino-req">*</span></label>
-            <input type="text" id="vino-field-fullname" placeholder={t.fullNamePlaceholder} autocomplete="name" bind:value={fullName} class:vino-input-error={fieldErrors.name} aria-required="true" aria-invalid={fieldErrors.name ? true : undefined} aria-describedby={fieldErrors.name ? "vino-step-error" : undefined} />
+            <input type="text" id="vino-field-fullname" placeholder={t.fullNamePlaceholder} autocomplete="name" bind:value={fullName} onblur={matchBuyer} class:vino-input-error={fieldErrors.name} aria-required="true" aria-invalid={fieldErrors.name ? true : undefined} aria-describedby={fieldErrors.name ? "vino-step-error" : undefined} />
           </div>
           <div class="vino-modal-field">
             <label for="vino-field-phone">{t.phone} <span class="vino-req">*</span></label>
-            <input type="tel" id="vino-field-phone" placeholder={t.phonePlaceholder} autocomplete="tel" dir="ltr" bind:value={phone} class:vino-input-error={fieldErrors.phone} aria-required="true" aria-invalid={fieldErrors.phone ? true : undefined} aria-describedby={fieldErrors.phone ? "vino-step-error" : undefined} />
+            <input type="tel" id="vino-field-phone" placeholder={t.phonePlaceholder} autocomplete="tel" dir="ltr" bind:value={phone} onblur={matchBuyer} class:vino-input-error={fieldErrors.phone} aria-required="true" aria-invalid={fieldErrors.phone ? true : undefined} aria-describedby={fieldErrors.phone ? "vino-step-error" : undefined} />
           </div>
           <div class="vino-modal-field">
             <label for="vino-field-email">{t.email} <span class="vino-req">*</span></label>
-            <input type="email" id="vino-field-email" autocomplete="email" dir="ltr" bind:value={email} class:vino-input-error={fieldErrors.email} aria-required="true" aria-invalid={fieldErrors.email ? true : undefined} aria-describedby={fieldErrors.email ? "vino-err-email" : undefined} />
+            <input type="email" id="vino-field-email" autocomplete="email" dir="ltr" bind:value={email} onblur={matchBuyer} class:vino-input-error={fieldErrors.email} aria-required="true" aria-invalid={fieldErrors.email ? true : undefined} aria-describedby={fieldErrors.email ? "vino-err-email" : undefined} />
             {#if fieldErrors.email}<div class="vino-field-error" id="vino-err-email" role="alert">{fieldErrors.email}</div>{/if}
           </div>
 
