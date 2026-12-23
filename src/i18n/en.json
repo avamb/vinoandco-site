@@ -107,6 +107,25 @@
       "note": "We will ask you to confirm by e-mail. You can stop the mailings at any time."
     },
     "priceChanged": "The price has changed: it is now %s. Press “PAY NOW” to pay the new price.",
+    "goods": {
+      "title": "Add to your order",
+      "intro": "You will receive the goods at the event.",
+      "age": "I am at least %s years old",
+      "skip": "Skip and pay for tickets only",
+      "less": "Fewer: %s",
+      "more": "More: %s",
+      "total": "Total",
+      "errors": {
+        "stock": "There is less in stock than you selected. We changed the quantity: check your order and press “PAY NOW” again.",
+        "item": "One of the products is no longer on sale. Check your order and press “PAY NOW” again, or pay for tickets only.",
+        "limit": "Too many of one product. Reduce the quantity or pay for tickets only.",
+        "closed": "Products can no longer be ordered for this event. Check your order and press “PAY NOW” again.",
+        "age": "Please confirm your age or remove the products.",
+        "free": "Products cannot be added to a free order. Remove them to get your tickets.",
+        "changed": "Your order changed. Check the products and press “PAY NOW” again.",
+        "check": "We could not check the products. Try again in a minute or pay for tickets only."
+      }
+    },
     "errors": {
       "generic": "Something went wrong. Try again.",
       "timeout": "Timed out. Try again.",

@@ -110,6 +110,10 @@ docker compose --profile builder up --build -d   # web served from the builder's
   (quantity, name, phone, e-mail — all required, optional promo code) → "PAY" creates
   the hold and the order in one call and redirects to AllPay. The "seats reserved for
   19 minutes" line is static text, exactly as on the original.
+- **Shop goods (platform spec 71):** when the LIVE event detail has `shop_offers` for the session, "Your details" ends
+  with "Next" and one more step, "Add to your order", holds PAY and "Skip". Without goods nothing changes. Rules in
+  `src/arena/shop.ts`; the wire line is `{session_id, variant_id, qty}` (not `quantity`), `max_per_order` is per product
+  across its variants, `expected_total` includes the goods. The order status API returns only the combined total, no goods lines.
 - **Purchase with a seat map:** "Continue" holds the seats and starts a live timer;
   closing the modal releases them.
 - **Sales states:** open / soon / sold out / ended, shown as on the original (SOLD OUT

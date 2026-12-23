@@ -532,6 +532,21 @@ html.age-gate-open body { overflow: hidden; }
 .vino-modal-check input { margin-top: 2px; flex-shrink: 0; width: 18px; height: 18px; accent-color: #822121; }
 .vino-modal-check small { display: block; color: #999; font-size: 12px; margin-top: 2px; }
 .vino-modal-check a { color: #822121; margin-inline-start: 6px; }
+/* Goods step: the event's shop goods, in the modal's own look. */
+.vino-goods-line { display: flex; justify-content: space-between; gap: 12px; margin-top: 4px; font-weight: 400; overflow-wrap: anywhere; }
+.vino-goods-line span:last-child { flex-shrink: 0; }
+.vino-goods-total { font-weight: 700; }
+.vino-goods-intro { font-size: 14px; margin: 0 0 10px; }
+.vino-goods { list-style: none; padding: 0; margin: 0 0 14px; }
+.vino-goods-item { display: flex; gap: 12px; padding: 14px 0; border-top: 1px solid #f0e6dc; }
+.vino-goods-img { flex-shrink: 0; width: 72px; height: 72px; object-fit: contain; border-radius: var(--radius-sm); }
+.vino-goods-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.vino-goods-title { display: block; font-size: 16px; line-height: 1.3; }
+.vino-goods-text { font-size: 13px; line-height: 1.4; color: #6b6b6b; margin: 4px 0 0; }
+.vino-goods-variant { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.vino-goods-price { font-size: 14px; font-weight: 600; color: #822121; }
+.vino-goods-qty { min-width: 24px; text-align: center; font-size: 18px; font-weight: 700; }
+.vino-goods-skip { text-decoration: underline; }
 body.vino-modal-open { overflow: hidden; }
 #vino-booking-modal *, #vino-booking-modal *::before, #vino-booking-modal *::after { box-sizing: border-box; }
 /* Mobile: bottom sheet (iPhone SE 375 px to iPhone 15 430 px), as on WordPress. */

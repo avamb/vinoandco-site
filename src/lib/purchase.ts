@@ -75,6 +75,26 @@ export function errorKey(e: unknown): ErrorKey {
   return 'generic';
 }
 
+export type GoodsErrorKey = 'stock' | 'item' | 'limit' | 'closed' | 'age' | 'free' | 'changed' | 'check';
+
+const GOODS_BY_CODE: Record<string, GoodsErrorKey> = {
+  'shop.out_of_stock': 'stock',
+  'shop.invalid_item': 'item',
+  'shop.invalid_items': 'limit',
+  'shop.age_confirmation_required': 'age',
+  'checkout.shop_items_closed': 'closed',
+  'checkout.shop_items_not_allowed': 'closed',
+  'checkout.shop_items_without_ticket': 'closed',
+  'checkout.free_shop_cart_unavailable': 'free',
+  'checkout.shop_items_changed': 'changed',
+  'checkout.unavailable': 'check',
+};
+
+/** The `modal.goods.errors` key when the platform refused the order because of its goods, else null. */
+export function goodsErrorKey(e: unknown): GoodsErrorKey | null {
+  return e instanceof ArenaApiError ? (GOODS_BY_CODE[e.code] ?? null) : null;
+}
+
 export function isPromoError(e: unknown): boolean {
   return e instanceof ArenaApiError && e.code.startsWith('promo.');
 }

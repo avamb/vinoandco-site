@@ -67,6 +67,8 @@ interface RequestOptions {
   headers?: Record<string, string>;
   /** Keep the request alive while the page unloads (funnel beacon). */
   keepalive?: boolean;
+  /** `no-store`: skip the browser's HTTP cache (the public feed answers with max-age=30). */
+  cache?: RequestCache;
   /** `blob`: return the body as a Blob (ticket PDF). */
   as?: 'json' | 'blob';
 }
@@ -90,6 +92,7 @@ export function createArenaClient(opts: ArenaClientOptions) {
         body: ro.body === undefined ? undefined : JSON.stringify(ro.body),
         signal: ctrl.signal,
         keepalive: ro.keepalive,
+        ...(ro.cache ? { cache: ro.cache } : {}),
         // Tokens travel in the path; never send a referrer or cookies along.
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
@@ -119,8 +122,8 @@ export function createArenaClient(opts: ArenaClientOptions) {
     return { status: res.status, body: (await res.json()) as T };
   }
 
-  async function get<T>(path: string): Promise<T> {
-    return (await request<T>(path)).body as T;
+  async function get<T>(path: string, ro: RequestOptions = {}): Promise<T> {
+    return (await request<T>(path, ro)).body as T;
   }
 
   // ── Feed ────────────────────────────────────────────────────────────────
@@ -129,10 +132,11 @@ export function createArenaClient(opts: ArenaClientOptions) {
     return get<FeedEventList>(`/v1/public/feeds/${token}/events?page=${page}&per_page=${perPage}${includeRemoved ? '&include_removed=true' : ''}`);
   }
 
-  /** Event detail. The platform wraps it as {"event": {...}}; older answers were bare. */
-  async function getEvent(eventId: string): Promise<FeedEventDetail> {
+  /** Event detail. The platform wraps it as {"event": {...}}; older answers were bare. `cache: 'no-store'` reads past the browser cache. */
+  async function getEvent(eventId: string, ro: Pick<RequestOptions, 'cache'> = {}): Promise<FeedEventDetail> {
     const body = await get<{ event?: FeedEventDetail } & Partial<FeedEventDetail>>(
       `/v1/public/feeds/${token}/events/${encodeURIComponent(eventId)}`,
+      ro,
     );
     return (body.event ?? body) as FeedEventDetail;
   }
