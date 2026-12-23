@@ -8,20 +8,27 @@
    * reserved for 19 minutes" is static text, as on WordPress: nothing is held
    * before PAY.
    *
+   * When the live event detail offers shop goods for the session, "Your
+   * details" leads to one more step, "Add to your order", and PAY is there.
+   * Without goods the flow is exactly the WordPress one.
+   *
    * Every platform call goes through src/arena/; the rules (offered categories,
-   * quantity cap, price steps, idempotency keys) live in src/arena/cart.ts.
+   * quantity cap, price steps, idempotency keys) live in src/arena/cart.ts, the
+   * goods rules in src/arena/shop.ts.
    */
   import { onMount, tick } from 'svelte';
   import { createArenaClient, ArenaApiError, ArenaNetworkError } from '../../arena/client.ts';
   import { readAttribution } from '../../arena/attribution.ts';
   import { buildBuyerContext } from '../../arena/buyer-context.ts';
   import { createAttemptKeys, EMAIL_RE, gaItems, isSellable, isSoldOut, localTotal, maxQuantity, offeredTiers, stepHint } from '../../arena/cart.ts';
-  import type { CheckoutStartRequest, FeedSession, FeedTier, PricingBreakdown } from '../../arena/types.ts';
-  import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, isPromoError, nav, type ErrorKey } from '../../lib/purchase.ts';
+  import { fitSelection, offersForSession, shopItems, shopLines, shopTotal, withStock, type ShopSelection } from '../../arena/shop.ts';
+  import type { CheckoutStartRequest, FeedSession, FeedTier, PricingBreakdown, ShopOffers } from '../../arena/types.ts';
+  import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, goodsErrorKey, isPromoError, nav, type ErrorKey, type GoodsErrorKey } from '../../lib/purchase.ts';
   import { readConsent } from '../../scripts/consent.ts';
   import { trackAddToCart, trackBeginCheckout } from '../../scripts/analytics.ts';
   import { setAdvancedMatching } from '../../scripts/matching.ts';
   import { funnelSessionOpen, funnelStep } from '../../scripts/funnel.ts';
+  import GoodsStep from './GoodsStep.svelte';
 
   type Strings = {
     selectTitle: string; contactTitle: string; close: string; category: string; choose: string; soldOutSuffix: string;
@@ -32,6 +39,7 @@
     priceError: string; consent: string; consentTerms: string; consentPrivacy: string; priceChanged: string;
     marketing: { label: string; labelNoOrg: string; discount: string; note: string };
     errors: Record<ErrorKey, string>;
+    goods: { title: string; intro: string; age: string; skip: string; less: string; more: string; total: string; errors: Record<GoodsErrorKey, string> };
   };
 
   interface Props {
@@ -59,7 +67,7 @@
   // svelte-ignore state_referenced_locally
   let sessions = $state<FeedSession[]>(initialSessions);
   let open = $state(false);
-  let step = $state<'selection' | 'contacts'>('selection');
+  let step = $state<'selection' | 'contacts' | 'goods'>('selection');
   // svelte-ignore state_referenced_locally
   let selectedSessionId = $state(sessionId);
   let tierId = $state('');
@@ -86,7 +94,14 @@
   let marketingDiscount = $state(true);
   let consentTicked = $state(false);
   /** Total the platform answered with 409 checkout.price_changed, confirmed by the next PAY. */
-  let confirmedTotal = $state<number | null>(null);
+  let confirmed = $state.raw<{ total: number; cart: string } | null>(null);
+
+  /** `shop_offers` of the live event detail; the built page never offers goods. */
+  let eventOffers = $state.raw<ShopOffers | null>(null);
+  let goodsNow = $state(Date.now());
+  let chosen = $state<ShopSelection>({});
+  let ageConfirmed = $state(false);
+  let ageError = $state(false);
 
   const session = $derived(sessions.find((s) => s.id === selectedSessionId) ?? sessions[0]);
   const tiers = $derived(session ? offeredTiers(session) : []);
@@ -97,6 +112,17 @@
   const local = $derived(tier ? localTotal(tier, qty, session?.service_fee_percent) : null);
   const total = $derived(promoCode && promoQuote ? promoQuote.total : (local?.total ?? 0));
   const currency = $derived(tier?.currency ?? 'ILS');
+  const offers = $derived(session && tier && tier.admits !== false ? offersForSession(eventOffers, session.id, currency, goodsNow) : null);
+  const goodsLines = $derived(shopLines(offers, chosen));
+  const goodsSum = $derived(shopTotal(goodsLines));
+  const minAge = $derived(offers?.age_gate_min_age ?? null);
+  /** Tickets and goods: what the buyer pays. */
+  const orderTotal = $derived(total + goodsSum);
+  /** What the order consists of: a confirmed total counts only for the cart it was given for. */
+  const cartKey = $derived(JSON.stringify([selectedSessionId, tierId, qty, promoCode, marketingTicked, marketingDiscount, goodsLines.map((l) => [l.variantId, l.quantity])]));
+  const confirmedTotal = $derived(confirmed?.cart === cartKey ? confirmed.total : null);
+  /** The total shown with goods and sent by PAY. */
+  const payTotal = $derived(confirmedTotal ?? orderTotal);
   const hint = $derived(tier ? stepHint(tier) : null);
   const optin = $derived(session?.marketing_optin?.enabled ? session.marketing_optin : null);
   const consentBlock = $derived((session?.consent ?? {}) as { required?: boolean; terms_url?: string; privacy_url?: string });
@@ -142,7 +168,10 @@
     promoQuote = null;
     promoResult = null;
     paying = false;
-    confirmedTotal = null;
+    confirmed = null;
+    chosen = {};
+    ageConfirmed = false;
+    ageError = false;
     keys.reset();
   }
 
@@ -172,6 +201,7 @@
     // Fresh places and prices: the page was built minutes ago (spec 62 §9: availability is read only here).
     try {
       const fresh = await client.getEvent(eventId);
+      setOffers(fresh?.shop_offers ?? null);
       if (fresh?.sessions?.length) {
         sessions = fresh.sessions;
         if (tierId && !tiers.some((x) => x.id === tierId && isSellable(x))) tierId = '';
@@ -296,6 +326,75 @@
     promoResult = null;
   }
 
+  /** New offers (or the same ones later): the selection keeps only what they still allow. */
+  function setOffers(next: ShopOffers | null) {
+    eventOffers = next;
+    goodsNow = Date.now();
+    chosen = fitSelection(offers, chosen);
+  }
+
+  /** The offers as they are now, past the browser cache. False when they could not be read. */
+  async function reloadOffers(): Promise<boolean> {
+    try {
+      setOffers((await client.getEvent(eventId, { cache: 'no-store' }))?.shop_offers ?? null);
+      return true;
+    } catch {
+      return false; // keep what is shown
+    }
+  }
+
+  /** Goods close at `order_until`. When a chosen product has just closed, say so and stop: the order changed. */
+  function goodsStillOpen(): boolean {
+    const before = goodsLines.length;
+    goodsNow = Date.now();
+    if (goodsLines.length === before) return true;
+    chosen = fitSelection(offers, chosen);
+    stepError = t.goods.errors.closed;
+    return false;
+  }
+
+  /** checkout.shop_items_closed does not name the product: the fresh offers do, else all goods go. */
+  async function dropClosedGoods() {
+    const before = goodsLines.length;
+    if (!(await reloadOffers()) || goodsLines.length === before) setOffers(null);
+  }
+
+  function setGoods(variantId: string, quantity: number) {
+    chosen = fitSelection(offers, { ...chosen, [variantId]: Math.max(0, quantity) });
+    stepError = '';
+    ageError = false;
+  }
+
+  function skipGoods() {
+    chosen = {};
+    void send();
+  }
+
+  async function showStep(s: 'contacts' | 'goods') {
+    stepError = '';
+    ageError = false;
+    step = s;
+    await tick();
+    if (boxEl) boxEl.scrollTop = 0;
+    focusFirst();
+  }
+
+  /** The platform refused the goods: fix what can be fixed and say what happened. */
+  async function refuseGoods(key: GoodsErrorKey, e: ArenaApiError) {
+    confirmed = null;
+    if (key === 'stock') setOffers(withStock(eventOffers, e.details));
+    else if (e.code === 'checkout.shop_items_closed') await dropClosedGoods();
+    else if (key === 'closed') setOffers(null);
+    else if (key === 'item' || key === 'changed') await reloadOffers();
+    else if (key === 'age') {
+      const age = Number(e.details?.age_gate_min_age);
+      if (eventOffers && age > 0) eventOffers = { ...eventOffers, age_gate_min_age: age };
+      ageConfirmed = false;
+      ageError = true;
+    }
+    stepError = t.goods.errors[key];
+  }
+
   function buildRequest(): CheckoutStartRequest {
     const c = readConsent();
     const attribution = readAttribution(sessionStorage, localStorage) ?? undefined;
@@ -305,8 +404,12 @@
       buyer: { email: email.trim(), name: fullName.trim(), phone: phone.trim() },
       return_url: returnUrl,
       locale: lang,
-      expected_total: confirmedTotal ?? total,
+      expected_total: payTotal,
     };
+    if (goodsLines.length) {
+      body.shop_items = shopItems(session!.id, goodsLines);
+      body.age_confirmed = ageConfirmed;
+    }
     if (promoCode) body.promo_code = promoCode;
     if (attribution) body.attribution = attribution;
     if (optin?.text_version) body.marketing_consent = { accepted: marketingTicked, text_version: optin.text_version, ...(marketingDiscount ? {} : { discount: false }) };
@@ -342,6 +445,27 @@
       return;
     }
     if (!tier || !session) return;
+    if (!goodsStillOpen()) return;
+    if (offers) {
+      await showStep('goods');
+      return;
+    }
+    await send();
+  }
+
+  /** PAY: from "Your details" when there are no goods, else from the goods step. */
+  async function send() {
+    if (!tier || !session || paying) return;
+    stepError = '';
+    ageError = false;
+    if (goodsLines.length) {
+      if (!goodsStillOpen()) return;
+      if (minAge !== null && !ageConfirmed) {
+        ageError = true;
+        stepError = t.goods.errors.age;
+        return;
+      }
+    }
     paying = true;
     matchBuyer();
     const body = buildRequest();
@@ -354,21 +478,34 @@
       } catch {
         /* storage blocked: the return URL carries the token anyway */
       }
-      trackBeginCheckout(item(), res.pricing?.total ?? total, currency);
+      // `pricing` is the tickets alone; with goods the order's total is `shop.total`.
+      const paid = body.shop_items ? (res.shop?.total ?? body.expected_total ?? orderTotal) : (res.pricing?.total ?? total);
+      trackBeginCheckout(item(), paid, currency);
       nav.go(res.redirect_url);
     } catch (e) {
-      paying = false;
       if (e instanceof ArenaApiError && e.code === 'idempotency.body_mismatch') keys.reset();
+      const goodsKey = body.shop_items ? goodsErrorKey(e) : null;
+      if (goodsKey) {
+        // PAY stays off until the goods are read again.
+        await refuseGoods(goodsKey, e as ArenaApiError);
+        paying = false;
+        return;
+      }
       if (e instanceof ArenaApiError && (e.code === 'checkout.price_changed' || e.code === 'checkout.pricing_mismatch')) {
         // 409 checkout.price_changed carries details {expected_total, actual_total, currency}.
         const d = e.details as { actual_total?: number; total?: number } | null;
         const fresh = Number(d?.actual_total ?? d?.total);
         if (Number.isFinite(fresh) && fresh > 0) {
-          confirmedTotal = fresh;
-          stepError = fmt(t.priceChanged, money(fresh));
+          const cart = cartKey;
+          confirmed = { total: fresh, cart };
+          if (body.shop_items) await reloadOffers();
+          // The fresh offers may have taken goods out: then the new total is of another order.
+          stepError = cartKey === cart ? fmt(t.priceChanged, money(fresh)) : t.goods.errors.changed;
+          paying = false;
           return;
         }
       }
+      paying = false;
       if (isPromoError(e)) removePromo();
       if (e instanceof ArenaApiError && (e.code === 'marketing.discount_used' || e.code === 'marketing.discount_unavailable')) marketingDiscount = false;
       // A lost answer keeps its key: pressing PAY again returns the same checkout, never a second one.
@@ -404,13 +541,17 @@
   });
 </script>
 
+{#snippet orderSummary()}
+  {#if summary}<div class="vino-booking-summary">{summary}{#each goodsLines as l (l.variantId)}<div class="vino-goods-line"><span><bdi>{l.title}</bdi>{`\u00a0×\u00a0${l.quantity}`}</span><span>{money(l.unitPrice * l.quantity)}</span></div>{/each}{#if goodsLines.length}<div class="vino-goods-line vino-goods-total"><span>{t.goods.total}</span><span>{money(payTotal)}</span></div>{/if}</div>{/if}
+{/snippet}
+
 {#if open}
   <div id="vino-booking-modal" role="dialog" aria-modal="true" aria-labelledby="vino-modal-title">
     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
     <div class="vino-modal-overlay" onclick={close}></div>
     <div class="vino-modal-box" bind:this={boxEl} tabindex="-1">
       <div class="vino-modal-header">
-        <h2 id="vino-modal-title">{step === 'selection' ? t.selectTitle : t.contactTitle}</h2>
+        <h2 id="vino-modal-title">{step === 'selection' ? t.selectTitle : step === 'goods' ? t.goods.title : t.contactTitle}</h2>
         <button type="button" class="vino-modal-close" aria-label={t.close} onclick={close}>&#x2715;</button>
       </div>
 
@@ -429,9 +570,18 @@
           {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
           <button type="button" class="vino-modal-btn-primary" onclick={next}>{t.next}</button>
         </div>
+      {:else if step === 'goods'}
+        <div class="vino-modal-step">
+          {@render orderSummary()}
+          <GoodsStep t={t.goods} {offers} {chosen} onChange={setGoods} {money} imageUrl={client.absolute} showAge={goodsLines.length > 0} {minAge} bind:ageConfirmed {ageError} disabled={paying} />
+          {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
+          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={paying}>{paying ? t.processing : t.pay}</button>
+          {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={paying}>{t.goods.skip}</button>{/if}
+          <button type="button" class="vino-modal-back-link" onclick={() => showStep('contacts')} disabled={paying}>{t.back}</button>
+        </div>
       {:else}
         <div class="vino-modal-step">
-          {#if summary}<div class="vino-booking-summary">{summary}</div>{/if}
+          {@render orderSummary()}
           <div class="vino-modal-field">
             <label for="vino-modal-qty">{t.qty}</label>
             <div class="vino-qty-row">
@@ -499,7 +649,7 @@
           {/if}
 
           {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={paying}>{paying ? t.processing : t.pay}</button>
+          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={paying}>{paying ? t.processing : offers ? t.next : t.pay}</button>
           {#if needsPicker}<button type="button" class="vino-modal-back-link" onclick={back}>{t.back}</button>{/if}
         </div>
       {/if}

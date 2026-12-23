@@ -69,6 +69,8 @@ export interface FeedTier {
   is_open: boolean;
   available: number | null;
   is_addon?: boolean;
+  /** False: a ticket of this category is not an entry; shop goods need an entry ticket in the order. */
+  admits?: boolean;
 }
 
 export interface FeedBuyerField {
@@ -154,6 +156,35 @@ export interface FeedEventDetail extends FeedEvent {
   sessions: FeedSession[];
   materials: FeedMaterials;
   venues: FeedVenue[];
+  /** Shop goods sold with the tickets; null or absent when there are none. */
+  shop_offers?: ShopOffers | null;
+}
+
+export interface ShopOfferVariant {
+  id: string;
+  /** "Default Title" for the single variant of a product. */
+  title: string;
+  price_minor: number;
+  available: number;
+}
+
+export interface ShopOffer {
+  product_id: string;
+  title: string;
+  description: string;
+  image_url: string | null;
+  /** Pieces of the product in one order, all variants together. */
+  max_per_order: number;
+  variants: ShopOfferVariant[];
+  /** Sessions the product can be ordered for, each until `order_until` (RFC 3339). */
+  sessions: { session_id: string; order_until: string }[];
+}
+
+export interface ShopOffers {
+  /** Set: the buyer must confirm this age (`age_confirmed`). */
+  age_gate_min_age: number | null;
+  currency: string;
+  items: ShopOffer[];
 }
 
 export interface FeedPagination {
@@ -295,6 +326,13 @@ export interface CheckoutQuoteResponse {
   marketing_discount_applied: boolean;
 }
 
+/** One product line of checkout/start; `session_id` is the session the goods are picked up at. */
+export interface CheckoutShopItem {
+  session_id: string;
+  variant_id: string;
+  qty: number;
+}
+
 export interface CheckoutStartRequest {
   session_id: string;
   ga_items?: GaItem[];
@@ -311,6 +349,10 @@ export interface CheckoutStartRequest {
   buyer_context?: BuyerContext;
   /** The total the buyer saw (minor units); pending §5.4 p.3 (409 checkout.price_changed). */
   expected_total?: number;
+  /** Shop goods bought with the tickets; `expected_total` then includes them. */
+  shop_items?: CheckoutShopItem[];
+  /** The buyer confirmed the shop's minimum age (`shop_offers.age_gate_min_age`). */
+  age_confirmed?: boolean;
 }
 
 export interface CheckoutStartResponse {
@@ -318,8 +360,11 @@ export interface CheckoutStartResponse {
   /** Payment page (AllPay); for a free order the return page itself. */
   redirect_url: string;
   expires_at: string;
+  /** The tickets only, also in an order with goods. */
   pricing: PricingBreakdown;
   marketing_discount_applied?: boolean;
+  /** Only in an order with goods; `total` = tickets and goods together, what the buyer pays. */
+  shop?: { ticket_total: number; shop_total: number; total: number; currency: string };
 }
 
 export type CheckoutPublicStatus = 'pending' | 'paid' | 'failed' | 'expired' | 'needs_help' | 'cancelled' | 'refunded' | 'manual_review' | string;
