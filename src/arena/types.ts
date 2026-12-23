@@ -266,8 +266,8 @@ export interface Attribution {
   ad_id?: string;
   /** RFC 3339 time of the landing. */
   landed_at?: string;
-  /** First touch of the visit (ref, utm_source, utm_campaign, landed_at). */
-  first?: Pick<Attribution, 'ref' | 'utm_source' | 'utm_campaign' | 'landed_at'>;
+  /** First touch of the visit (ref, utm_source, utm_campaign, ad placement and ids, landed_at). */
+  first?: Pick<Attribution, 'ref' | 'utm_source' | 'utm_campaign' | 'placement' | 'campaign_id' | 'adset_id' | 'ad_id' | 'landed_at'>;
 }
 
 export interface MarketingConsentInput {
