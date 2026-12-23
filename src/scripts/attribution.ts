@@ -1,6 +1,6 @@
 /**
  * Keeps the landing page's sales-link ref (?sl= / ?ref=), utm labels and click ids (fbclid, gclid) in the
- * tab's sessionStorage (and, for 30 days, localStorage unless declined) until checkout/start (spec 62 §8.3). Runs on every
+ * tab's sessionStorage (and, for 90 days, localStorage unless declined) until checkout/start (spec 62 §8.3). Runs on every
  * public page; personal pages do not load it.
  */
 import { captureAttribution, clearLongAttribution, ATTRIBUTION_KEY } from '../arena/attribution.ts';

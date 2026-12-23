@@ -15,7 +15,7 @@ const AD = ['placement', 'campaign_id', 'adset_id', 'ad_id'] as const;
 const KEYS = [...UTM, ...AD] as const;
 const MAX = 200;
 
-export const ATTRIBUTION_TTL_DAYS = 30;
+export const ATTRIBUTION_TTL_DAYS = 90;
 const TTL_MS = ATTRIBUTION_TTL_DAYS * 24 * 60 * 60 * 1000;
 
 export interface KeyValueStore {
@@ -86,7 +86,7 @@ function readLong(store: KeyValueStore, key: string, now: Date): Attribution | n
   return strip(a);
 }
 
-/** Tab storage first, else the 30-day long-lived copy (a new tab after an ad click). */
+/** Tab storage first, else the 90-day long-lived copy (a new tab after an ad click). */
 export function readAttribution(store: KeyValueStore, long?: KeyValueStore | null, now: Date = new Date(), key = ATTRIBUTION_KEY): Attribution | null {
   try {
     const a = parse(store.getItem(key));
@@ -110,8 +110,22 @@ export function clearLongAttribution(long: KeyValueStore, key = ATTRIBUTION_KEY)
   }
 }
 
+const META_SOURCES = new Set(['fb', 'facebook', 'ig', 'instagram', 'meta', 'an', 'msg']);
+
+/** A landing with nothing but `fbclid`: any click out of Facebook carries it, not only an ad. */
+function isBareFbclid(a: Attribution): boolean {
+  return a.utm_source === 'facebook' && a.utm_medium === 'fbclid' && !a.utm_campaign && !a.ref;
+}
+
+/** A Meta ad campaign touch landed less than the TTL ago. */
+function isFreshMetaCampaign(a: Attribution | null, now: Date): a is Attribution {
+  if (!a?.utm_campaign || !META_SOURCES.has((a.utm_source ?? '').toLowerCase())) return false;
+  return now.getTime() - Date.parse(a.landed_at ?? '') < TTL_MS;
+}
+
 /**
- * Records the landing labels: the latest touch wins, the first touch of the
+ * Records the landing labels: the latest touch wins (except that a bare fbclid
+ * does not replace a fresh Meta campaign), the first touch of the
  * tab is kept in `first`. A page without labels changes nothing (an internal
  * click must not erase where the visitor came from).
  */
@@ -119,11 +133,28 @@ export function captureAttribution(url: URL, store: KeyValueStore, now: Date = n
   const next = attributionFromUrl(url, now);
   const prev = readAttribution(store, long?.allowed ? long.store : null, now, key);
   if (!next) return prev;
+  if (isBareFbclid(next)) {
+    // The tab's copy and the long-lived one may differ (the ad was opened in another tab).
+    const longCopy = long?.allowed ? readAttribution({ getItem: () => null, setItem: () => {} }, long.store, now, key) : null;
+    const kept = [prev, longCopy]
+      .filter((a) => isFreshMetaCampaign(a, now))
+      .sort((a, b) => Date.parse(b.landed_at!) - Date.parse(a.landed_at!))[0];
+    if (kept) {
+      // Only the tab is written: the long-lived copy keeps the expiry of the ad click.
+      try {
+        store.setItem(key, JSON.stringify(kept));
+      } catch {
+        /* best effort */
+      }
+      return kept;
+    }
+  }
   const firstSource = prev?.first ?? prev ?? next;
   const first = {
     ...(firstSource.ref ? { ref: firstSource.ref } : {}),
     ...(firstSource.utm_source ? { utm_source: firstSource.utm_source } : {}),
     ...(firstSource.utm_campaign ? { utm_campaign: firstSource.utm_campaign } : {}),
+    ...Object.fromEntries(AD.flatMap((k) => (firstSource[k] ? [[k, firstSource[k]]] : []))),
     ...(firstSource.landed_at ? { landed_at: firstSource.landed_at } : {}),
   };
   const merged: Attribution = { ...next, first };
