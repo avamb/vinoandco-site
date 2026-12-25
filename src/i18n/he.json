@@ -48,7 +48,7 @@
     "place": "מקום:",
     "address": "כתובת:",
     "countdown": "עד ההתחלה:",
-    "days": "ימים",
+    "days": { "one": "יום אחד", "few": "%s ימים", "other": "%s ימים" },
     "today": "היום",
     "doorsOpen": "פתיחת דלתות ב-",
     "sessions": "תאריכים",

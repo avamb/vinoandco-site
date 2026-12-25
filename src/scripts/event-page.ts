@@ -3,15 +3,15 @@
  * platform funnel and the "view" event of Meta and GA4.
  */
 import { createArenaClient } from '../arena/client.ts';
-import { countdownText, daysUntil } from '../lib/when.ts';
+import { countdownText, daysUntil, type CountdownStrings } from '../lib/when.ts';
 import { trackViewContent } from './analytics.ts';
 import { funnelSessionOpen, funnelStep } from './funnel.ts';
 
 /** The page is rebuilt when an event changes, not every midnight: count the days again on the visitor's day. */
 function refreshCountdown() {
   document.querySelectorAll<HTMLElement>('[data-countdown]').forEach((el) => {
-    const c = el.dataset;
-    const text = countdownText(daysUntil(c.countdown!, c.tz), { countdown: c.before ?? '', days: c.days ?? '', today: c.today ?? '' });
+    const days = daysUntil(el.dataset.countdown!, el.dataset.tz);
+    const text = countdownText(days, document.documentElement.lang, JSON.parse(el.dataset.strings!) as CountdownStrings);
     el.hidden = text === null;
     if (text !== null) el.textContent = `⌛${text}`;
   });

@@ -64,7 +64,7 @@ const from = event.priceFrom;
       {sessions.map((s) => {
         const stz = s.timezone || tz;
         const state = sessionSalesState(s, buildNow);
-        const countdown = state !== 'ended' && state !== 'cancelled' ? countdownText(daysUntil(s.start_at, stz, buildNow), t) : null;
+        const countdown = state !== 'ended' && state !== 'cancelled' ? countdownText(daysUntil(s.start_at, stz, buildNow), lang, t) : null;
         const price = priceFrom([s]);
         const venue = event.raw.venues.find((v) => v.session_starts.includes(s.start_at)) ?? event.raw.venues[0];
         const directions = directionsLinks(venue);
@@ -73,7 +73,7 @@ const from = event.priceFrom;
             <div class="vc-event__facts">
               <span>📅 {formatDate(s.start_at, stz)}</span>
               <span>🕖 {formatTime(s.start_at, stz)}</span>
-              {countdown && <span data-countdown={s.start_at} data-tz={stz} data-before={t.countdown} data-days={t.days} data-today={t.today}>⌛{countdown}</span>}
+              {countdown && <span data-countdown={s.start_at} data-tz={stz} data-strings={JSON.stringify({ countdown: t.countdown, days: t.days, today: t.today })}>⌛{countdown}</span>}
               {event.ageRating && <span>🔞 {event.ageRating}</span>}
               {s.doors_open_at && <span>🚪 {t.doorsOpen} {formatTime(s.doors_open_at, stz)}</span>}
             </div>

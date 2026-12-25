@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import sample from '../data/events.sample.json';
 import type { EventsSnapshot } from '../arena/index.ts';
 import { buildSiteEvents, formatDate } from './events.ts';
-import { countdownText, daysUntil } from './when.ts';
+import { countdownText, daysUntil, type CountdownStrings } from './when.ts';
 import ru from '../i18n/ru.json';
 import en from '../i18n/en.json';
 import he from '../i18n/he.json';
@@ -40,8 +40,14 @@ describe('countdown', () => {
     expect(daysUntil('2030-04-01T18:00:00Z', 'Asia/Jerusalem', new Date('2030-03-25T22:30:00Z'))).toBe(6);
   });
   it('says "today" in words', () => {
-    expect([ru, en, he].map((l) => countdownText(0, l.event))).toEqual(['Сегодня', 'Today', 'היום']);
-    expect(countdownText(1, ru.event)).toBe('До начала: 1 дней');
-    expect(countdownText(-1, ru.event)).toBeNull();
+    expect(([['ru', ru], ['en', en], ['he', he]] as const).map(([lang, l]) => countdownText(0, lang, l.event))).toEqual(['Сегодня', 'Today', 'היום']);
+    expect(countdownText(-1, 'ru', ru.event)).toBeNull();
+  });
+  it.each<[string, { event: CountdownStrings }, Record<number, string>]>([
+    ['ru', ru, { 1: '1 день', 2: '2 дня', 4: '4 дня', 5: '5 дней', 11: '11 дней', 12: '12 дней', 20: '20 дней', 21: '21 день', 22: '22 дня', 25: '25 дней', 111: '111 дней' }],
+    ['en', en, { 1: '1 day', 2: '2 days', 21: '21 days' }],
+    ['he', he, { 1: 'יום אחד', 2: '2 ימים', 10: '10 ימים', 21: '21 ימים' }],
+  ])('word forms: %s', (lang, l, forms) => {
+    for (const [n, words] of Object.entries(forms)) expect(countdownText(Number(n), lang, l.event)).toBe(`${l.event.countdown} ${words}`);
   });
 });

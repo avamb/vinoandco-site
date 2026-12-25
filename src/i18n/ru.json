@@ -48,7 +48,7 @@
     "place": "Место:",
     "address": "Адрес:",
     "countdown": "До начала:",
-    "days": "дней",
+    "days": { "one": "%s день", "few": "%s дня", "other": "%s дней" },
     "today": "Сегодня",
     "doorsOpen": "Вход с",
     "sessions": "Даты",

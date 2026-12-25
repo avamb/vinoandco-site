@@ -48,7 +48,7 @@
     "place": "Venue:",
     "address": "Address:",
     "countdown": "Starts in:",
-    "days": "days",
+    "days": { "one": "%s day", "few": "%s days", "other": "%s days" },
     "today": "Today",
     "doorsOpen": "Doors open at",
     "sessions": "Dates",

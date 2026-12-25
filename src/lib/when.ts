@@ -36,8 +36,18 @@ export function daysUntil(startAt: string, tz: string | null | undefined, now: D
   return Math.round((Date.parse(f.format(new Date(startAt))) - Date.parse(f.format(now))) / 86_400_000);
 }
 
-/** The countdown line of the event page: "До начала: N дней", "Сегодня" on the day itself, null once the day is over. */
-export function countdownText(days: number, t: { countdown: string; days: string; today: string }): string | null {
+export interface CountdownStrings {
+  countdown: string;
+  /** "%s days" per plural form of the language; a form that is not listed reads as `other`. */
+  days: { one: string; few: string; other: string };
+  today: string;
+}
+
+/** The countdown line of the event page: "До начала: 2 дня", "Сегодня" on the day itself, null once the day is over. */
+export function countdownText(days: number, lang: string, t: CountdownStrings): string | null {
   if (days < 0) return null;
-  return days === 0 ? t.today : `${t.countdown} ${days} ${t.days}`;
+  if (days === 0) return t.today;
+  const form = new Intl.PluralRules(lang).select(days);
+  const words = form === 'one' || form === 'few' ? t.days[form] : t.days.other;
+  return `${t.countdown} ${words.replace('%s', String(days))}`;
 }
