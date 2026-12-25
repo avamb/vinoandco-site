@@ -32,11 +32,10 @@
     "title": "Vino&Co",
     "headline": "הריני להצהיר שאני מעל גיל",
     "subheadline": "+18",
-    "challenge": "Are you over 18 years of age?",
     "yes": "מאשר",
     "no": "לא מאשר",
-    "remember": "Remember me",
-    "error": "You are not old enough to view this content"
+    "remember": "זכרו אותי",
+    "error": "הכניסה לאתר מותרת מגיל 18 ומעלה בלבד."
   },
   "card": {
     "tickets": "כרטיסים",
@@ -73,7 +72,7 @@
     "selectCategory": "בחר קטגוריה",
     "next": "→ הבא",
     "qty": "מספר מקומות",
-    "timer": "המקומות שמורים ל-19 דקות",
+    "timer": "לאחר לחיצה על „{pay}” נשמור את המקומות ל-{minutes} דקות",
     "fullName": "שם מלא",
     "fullNamePlaceholder": "שם פרטי ומשפחה",
     "phone": "טלפון",

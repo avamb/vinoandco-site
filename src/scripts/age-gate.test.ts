@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /** public/_site/js/age-gate.js: while the gate is open nothing behind it can be reached. */
 import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const code = readFileSync('public/_site/js/age-gate.js', 'utf8');
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const inert = (sel: string) => document.querySelector(sel)!.hasAttribute('inert');
-const GATE = `<div data-age-gate><form data-age-gate-form data-error="no"><button type="submit" class="age-gate__submit--yes" value="1"></button><button type="submit" class="no" value="0"></button><div data-age-gate-errors></div></form></div>`;
+const GATE = `<div data-age-gate><form data-age-gate-form data-error="no"><button type="submit" class="age-gate__submit--yes" value="1"></button><button type="submit" class="no" value="0"></button><input type="checkbox"><div data-age-gate-errors></div></form></div>`;
 
 /** Runs the script the way the page does: in <head>, before there is a <body>. */
 async function load() {
@@ -23,7 +23,16 @@ async function press(sel: string) {
   await tick();
 }
 
+const spyListeners = () => vi.spyOn(document, 'addEventListener');
+let added: ReturnType<typeof spyListeners>;
+// every load() listens on the same document: take its listeners off again
+afterEach(() => {
+  for (const [type, fn] of added.mock.calls) document.removeEventListener(type, fn);
+  added.mockRestore();
+});
+
 beforeEach(() => {
+  added = spyListeners();
   document.cookie = 'age_gate=; path=/; max-age=0';
   document.documentElement.className = '';
   if (!document.body) document.documentElement.append(document.createElement('body'));
@@ -47,6 +56,26 @@ describe('age gate', () => {
     document.body.append(document.createElement('aside'));
     await tick();
     expect(inert('aside')).toBe(false);
+  });
+  it('Tab and Shift+Tab cycle inside the window, and "yes" moves focus to the page content', async () => {
+    await load();
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    const [yes, no, box] = document.querySelectorAll<HTMLElement>('form button, form input');
+    const tab = (shiftKey = false) => {
+      const e = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true, bubbles: true });
+      document.activeElement!.dispatchEvent(e);
+      return [e.defaultPrevented, document.activeElement];
+    };
+    expect(tab()).toEqual([true, no]);
+    expect(tab()).toEqual([true, box]);
+    expect(tab()).toEqual([true, yes]);
+    expect(tab(true)).toEqual([true, box]);
+    (document.activeElement as HTMLElement).blur();
+    expect(tab()).toEqual([true, yes]);
+    await press('.age-gate__submit--yes');
+    const main = document.querySelector('main')!;
+    expect(document.activeElement).toBe(main);
+    expect(tab()[0]).toBe(false);
   });
   it('a visitor who already confirmed gets an open page', async () => {
     document.cookie = 'age_gate=1; path=/';

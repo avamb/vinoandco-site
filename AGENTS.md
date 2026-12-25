@@ -108,8 +108,8 @@ docker compose --profile builder up --build -d   # web served from the builder's
   URL, without purchase, with the after-event materials (photo report, video, text).
 - **Purchase modal (general admission):** choose category/tariff → "Your details"
   (quantity, name, phone, e-mail — all required, optional promo code) → "PAY" creates
-  the hold and the order in one call and redirects to AllPay. The "seats reserved for
-  19 minutes" line is static text, exactly as on the original.
+  the hold and the order in one call and redirects to AllPay. Nothing is held before PAY:
+  the timer line says places are held 20 minutes after it (`HOLD_MINUTES`, the channel payment window).
 - **Shop goods (platform spec 71):** when the LIVE event detail has `shop_offers` for the session, "Your details" ends
   with "Next" and one more step, "Add to your order", holds PAY and "Skip". Without goods nothing changes. Rules in
   `src/arena/shop.ts`; the wire line is `{session_id, variant_id, qty}` (not `quantity`), `max_per_order` is per product
