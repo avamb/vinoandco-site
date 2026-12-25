@@ -22,8 +22,9 @@
   import { buildBuyerContext } from '../../arena/buyer-context.ts';
   import { createAttemptKeys, EMAIL_RE, gaItems, isSellable, isSoldOut, localTotal, maxQuantity, offeredTiers, stepHint } from '../../arena/cart.ts';
   import { fitSelection, offersForSession, shopItems, shopLines, shopTotal, withStock, type ShopSelection } from '../../arena/shop.ts';
-  import type { CheckoutStartRequest, FeedSession, FeedTier, PricingBreakdown, ShopOffers } from '../../arena/types.ts';
-  import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, goodsErrorKey, isPromoError, nav, type ErrorKey, type GoodsErrorKey } from '../../lib/purchase.ts';
+  import type { CheckoutStartRequest, FeedEventDetail, FeedSession, FeedTier, PricingBreakdown, ShopOffers } from '../../arena/types.ts';
+  import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, goodsErrorKey, isPaymentInProgress, isPromoError, nav, paymentLink, type ErrorKey, type GoodsErrorKey } from '../../lib/purchase.ts';
+  import { viewOf } from '../../lib/order-status.ts';
   import { readConsent } from '../../scripts/consent.ts';
   import { trackAddToCart, trackBeginCheckout } from '../../scripts/analytics.ts';
   import { setAdvancedMatching } from '../../scripts/matching.ts';
@@ -36,7 +37,8 @@
     phone: string; phonePlaceholder: string; email: string; promoToggle: string; promoPlaceholder: string; promoApply: string;
     promoChecking: string; promoApplied: string; promoLine: string; promoRemove: string; promoWait: string; pay: string;
     processing: string; qtyLess: string; qtyMore: string; back: string; ticket: string; pcs: string; stepLeft: string; fillRequired: string; invalidEmail: string;
-    priceError: string; consent: string; consentTerms: string; consentPrivacy: string; priceChanged: string;
+    priceError: string; consent: string; consentTerms: string; consentPrivacy: string; priceChanged: string; categoryGone: string; noTickets: string;
+    unpaid: { text: string; pay: string; cancel: string; cancelling: string; inProgress: string; error: string; paid: string; changed: string; view: string };
     marketing: { label: string; labelNoOrg: string; discount: string; note: string };
     errors: Record<ErrorKey, string>;
     goods: { title: string; intro: string; age: string; skip: string; less: string; more: string; total: string; errors: Record<GoodsErrorKey, string> };
@@ -103,10 +105,25 @@
   let ageConfirmed = $state(false);
   let ageError = $state(false);
 
-  const session = $derived(sessions.find((s) => s.id === selectedSessionId) ?? sessions[0]);
+  /** The unpaid order of this event found when the dialog opened; `link` is where it can be continued. */
+  let unpaid = $state<{ token: string; state: 'pending' | 'paid' | 'changed'; link: string } | null>(null);
+  let cancelling = $state(false);
+  let cancelMessage = $state('');
+  /** Grows on every open and close: an answer that belongs to another opening is dropped. */
+  let opening = 0;
+  let reads = 0;
+  let lastRead = 0;
+  /** Event data that came while a payment was being created: applied only if the buyer stays here. */
+  let deferred: FeedEventDetail | null = null;
+  /** The chosen category went off sale: the buyer picks the next one, the dialog never does. */
+  let categoryLost = false;
+
+  const session = $derived(sessions.find((s) => s.id === selectedSessionId));
   const tiers = $derived(session ? offeredTiers(session) : []);
   const sellable = $derived(tiers.filter(isSellable));
   const needsPicker = $derived(sellable.length > 1);
+  const unavailable = $derived(sellable.length === 0);
+  const message = $derived(unavailable ? t.noTickets : stepError);
   const tier = $derived<FeedTier | undefined>(tiers.find((x) => x.id === tierId));
   const cap = $derived(tier ? maxQuantity(tier) : 1);
   const local = $derived(tier ? localTotal(tier, qty, session?.service_fee_percent) : null);
@@ -187,34 +204,149 @@
 
   async function openFor(id: string) {
     opener = (document.activeElement as HTMLElement | null) ?? null;
-    selectedSessionId = id || sessionId;
+    const wanted = id || sessionId;
+    selectedSessionId = sessions.some((s) => s.id === wanted) ? wanted : (sessions[0]?.id ?? '');
     resetForm();
     tierId = '';
+    categoryLost = false;
+    deferred = null;
+    unpaid = null;
+    cancelling = false;
+    cancelMessage = '';
+    const mine = ++opening;
     open = true;
     document.body.classList.add('vino-modal-open');
     funnelSessionOpen(client, eventId, selectedSessionId);
     pickDefault();
     step = needsPicker ? 'selection' : 'contacts';
     if (step === 'contacts') showContacts();
+    void readUnpaid(mine);
     await tick();
     focusFirst();
     // Fresh places and prices: the page was built minutes ago (spec 62 §9: availability is read only here).
+    await refresh(mine);
+  }
+
+  async function refresh(mine: number, cache?: RequestCache) {
+    const read = ++reads;
     try {
-      const fresh = await client.getEvent(eventId);
-      setOffers(fresh?.shop_offers ?? null);
-      if (fresh?.sessions?.length) {
-        sessions = fresh.sessions;
-        if (tierId && !tiers.some((x) => x.id === tierId && isSellable(x))) tierId = '';
-        pickDefault();
-        if (qty > cap) qty = cap;
+      const fresh = await client.getEvent(eventId, cache ? { cache } : {});
+      if (mine !== opening || read < lastRead) return;
+      lastRead = read;
+      if (paying) {
+        deferred = fresh;
+        return;
       }
+      setOffers(fresh?.shop_offers ?? null);
+      await applySessions(fresh);
     } catch {
       /* keep the built data */
     }
   }
 
+  async function applySessions(fresh: FeedEventDetail | null) {
+    if (!fresh?.sessions) return;
+    sessions = fresh.sessions;
+    pickDefault();
+    await settleCategory();
+    if (qty > cap) qty = cap;
+  }
+
+  /** The payment did not start: now the data that came meanwhile may change the steps. */
+  async function applyDeferred() {
+    const fresh = deferred;
+    deferred = null;
+    if (!fresh || !open) return;
+    // Offers already on screen may carry the platform's newer answer about the goods.
+    if (!eventOffers) setOffers(fresh.shop_offers ?? null);
+    await applySessions(fresh);
+  }
+
   function pickDefault() {
-    if (!tierId && sellable.length === 1) tierId = sellable[0].id;
+    if (!tierId && !categoryLost && sellable.length === 1) tierId = sellable[0].id;
+  }
+
+  function canPay(): boolean {
+    return Boolean(session && tier && isSellable(tier));
+  }
+
+  /**
+   * The chosen category went off sale while another still sells: the buyer goes
+   * back to the choice and reads why. When none sells, `message` says so and
+   * the buttons are off.
+   */
+  async function settleCategory() {
+    if (canPay() || unavailable) return;
+    if (tierId) {
+      tierId = '';
+      categoryLost = true;
+      stepError = t.categoryGone;
+      if (requoteTimer) clearTimeout(requoteTimer);
+    }
+    if (step !== 'selection') {
+      step = 'selection';
+      await tick();
+      if (boxEl) boxEl.scrollTop = 0;
+      focusFirst();
+    }
+  }
+
+  /** An order of this event left unpaid in this tab. Never holds the form up; any error means no notice. */
+  async function readUnpaid(mine: number) {
+    try {
+      const token = sessionStorage.getItem(CHECKOUT_TOKEN_KEY);
+      const last = JSON.parse(sessionStorage.getItem(LAST_EVENT_KEY) ?? 'null') as { path?: string } | null;
+      if (!token || last?.path !== eventPath) return;
+      const s = await client.checkoutStatus(token);
+      // Another token by now: PAY has just created a new order.
+      if (mine !== opening || sessionStorage.getItem(CHECKOUT_TOKEN_KEY) !== token) return;
+      const v = viewOf(s.status);
+      const link = paymentLink(s.payment_url);
+      if (v === 'pending' && link) unpaid = { token, state: 'pending', link };
+      else if (v === 'cancelled' || v === 'expired') forgetToken(token);
+    } catch {
+      /* no notice */
+    }
+  }
+
+  function forgetToken(token: string) {
+    try {
+      if (sessionStorage.getItem(CHECKOUT_TOKEN_KEY) === token) sessionStorage.removeItem(CHECKOUT_TOKEN_KEY);
+    } catch {
+      /* storage blocked */
+    }
+  }
+
+  async function cancelUnpaid() {
+    if (!unpaid || cancelling || paying) return;
+    const { token } = unpaid;
+    const mine = opening;
+    cancelling = true;
+    cancelMessage = '';
+    try {
+      const r = await client.cancelCheckout(token);
+      const v = viewOf(r.status);
+      const closed = v === 'cancelled' || v === 'expired';
+      if (closed) forgetToken(token);
+      if (mine !== opening) return;
+      cancelling = false;
+      if (v === 'pending') {
+        cancelMessage = t.unpaid.error;
+      } else if (closed) {
+        unpaid = null;
+        // The button that had the focus is gone.
+        await tick();
+        boxEl?.focus();
+        await refresh(mine, 'no-store');
+      } else {
+        // Paid after all (or being checked): the order status page shows it.
+        unpaid = { token, state: v === 'paid' ? 'paid' : 'changed', link: returnUrl };
+      }
+    } catch (e) {
+      if (mine !== opening) return;
+      cancelling = false;
+      cancelMessage = isPaymentInProgress(e) ? t.unpaid.inProgress : t.unpaid.error;
+    }
   }
 
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -231,6 +363,7 @@
 
   function close() {
     open = false;
+    opening++;
     document.body.classList.remove('vino-modal-open');
     if (requoteTimer) clearTimeout(requoteTimer);
     const back = opener;
@@ -257,6 +390,7 @@
   function next() {
     stepError = '';
     fieldErrors = {};
+    if (unavailable) return;
     if (!tier) {
       fieldErrors = { category: t.selectCategory };
       return;
@@ -269,6 +403,7 @@
     promoCode = null;
     promoQuote = null;
     promoResult = null;
+    categoryLost = false;
     showContacts();
   }
 
@@ -287,11 +422,13 @@
 
   async function quotePromo(code: string, requote = false) {
     if (!tier || !session) return;
+    const asked = tierId;
     promoBusy = true;
     if (!requote) promoResult = { ok: true, text: t.promoChecking };
     try {
       const q = await client.quote({ session_id: session.id, ga_items: gaItems(tier, qty), promo_code: code });
-      if (q.promo_applied) {
+      if (asked !== tierId) promoResult = null;
+      else if (q.promo_applied) {
         promoCode = code;
         promoQuote = q.pricing;
         promoResult = { ok: true, text: `✓ ${t.promoApplied}` };
@@ -425,6 +562,7 @@
   async function pay() {
     stepError = '';
     fieldErrors = {};
+    if (!canPay()) return settleCategory();
     if (promoBusy) {
       stepError = t.promoWait;
       return;
@@ -444,7 +582,6 @@
       stepError = t.errors.consentRequired;
       return;
     }
-    if (!tier || !session) return;
     if (!goodsStillOpen()) return;
     if (offers) {
       await showStep('goods');
@@ -455,8 +592,14 @@
 
   /** PAY: from "Your details" when there are no goods, else from the goods step. */
   async function send() {
-    if (!tier || !session || paying) return;
+    if (paying || cancelling) return;
     stepError = '';
+    if (!canPay()) return settleCategory();
+    await submit();
+    if (!paying) await applyDeferred();
+  }
+
+  async function submit() {
     ageError = false;
     if (goodsLines.length) {
       if (!goodsStillOpen()) return;
@@ -479,6 +622,7 @@
         /* storage blocked: the return URL carries the token anyway */
       }
       // `pricing` is the tickets alone; with goods the order's total is `shop.total`.
+      unpaid = null;
       const paid = body.shop_items ? (res.shop?.total ?? body.expected_total ?? orderTotal) : (res.pricing?.total ?? total);
       trackBeginCheckout(item(), paid, currency);
       nav.go(res.redirect_url);
@@ -528,7 +672,9 @@
     };
     // Safari restores the page from its back-forward cache after AllPay "back": unfreeze PAY.
     const onShow = (e: PageTransitionEvent) => {
-      if (e.persisted) paying = false;
+      if (!e.persisted) return;
+      paying = false;
+      void applyDeferred();
     };
     document.addEventListener('click', onClick);
     window.addEventListener('keydown', onKey);
@@ -555,6 +701,15 @@
         <button type="button" class="vino-modal-close" aria-label={t.close} onclick={close}>&#x2715;</button>
       </div>
 
+      {#if unpaid}
+        <div class="vino-unpaid" role="status">
+          <p>{unpaid.state === 'pending' ? t.unpaid.text : unpaid.state === 'paid' ? t.unpaid.paid : t.unpaid.changed}</p>
+          <a href={unpaid.link}>{unpaid.state === 'pending' ? t.unpaid.pay : t.unpaid.view}</a>
+          {#if unpaid.state === 'pending'}<button type="button" onclick={cancelUnpaid} disabled={cancelling || paying}>{cancelling ? t.unpaid.cancelling : t.unpaid.cancel}</button>{/if}
+          {#if cancelMessage}<p class="vino-field-error" role="alert">{cancelMessage}</p>{/if}
+        </div>
+      {/if}
+
       {#if step === 'selection'}
         <div class="vino-modal-step">
           <div class="vino-modal-field">
@@ -567,16 +722,16 @@
             </select>
             {#if fieldErrors.category}<div class="vino-field-error" id="vino-err-category" role="alert">{fieldErrors.category}</div>{/if}
           </div>
-          {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={next}>{t.next}</button>
+          {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
+          <button type="button" class="vino-modal-btn-primary" onclick={next} disabled={unavailable}>{t.next}</button>
         </div>
       {:else if step === 'goods'}
         <div class="vino-modal-step">
           {@render orderSummary()}
           <GoodsStep t={t.goods} {offers} {chosen} onChange={setGoods} {money} imageUrl={client.absolute} showAge={goodsLines.length > 0} {minAge} bind:ageConfirmed {ageError} disabled={paying} />
-          {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={paying}>{paying ? t.processing : t.pay}</button>
-          {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={paying}>{t.goods.skip}</button>{/if}
+          {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
+          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={paying || cancelling || unavailable}>{paying ? t.processing : t.pay}</button>
+          {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={paying || cancelling || unavailable}>{t.goods.skip}</button>{/if}
           <button type="button" class="vino-modal-back-link" onclick={() => showStep('contacts')} disabled={paying}>{t.back}</button>
         </div>
       {:else}
@@ -648,8 +803,8 @@
             </label>
           {/if}
 
-          {#if stepError}<div class="vino-step-errors" id="vino-step-error" role="alert">{stepError}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={paying}>{paying ? t.processing : offers ? t.next : t.pay}</button>
+          {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
+          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={paying || cancelling || unavailable}>{paying ? t.processing : offers ? t.next : t.pay}</button>
           {#if needsPicker}<button type="button" class="vino-modal-back-link" onclick={back}>{t.back}</button>{/if}
         </div>
       {/if}

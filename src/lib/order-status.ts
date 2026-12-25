@@ -43,6 +43,16 @@ export function nextPollDelay(elapsedMs: number): number | null {
   return null;
 }
 
+/** How long a return from the payment page waits for the confirmation before "Order not paid yet". */
+export const UNPAID_AFTER_MS = 8_000;
+
+/** Polling of a pending order that can still be paid: as above, then every 10 s up to 30 minutes. */
+export function nextUnpaidPollDelay(elapsedMs: number): number | null {
+  // One check falls exactly on the moment the screen may change.
+  if (elapsedMs < UNPAID_AFTER_MS) return Math.min(2_000, UNPAID_AFTER_MS - elapsedMs);
+  return nextPollDelay(elapsedMs) ?? (elapsedMs < 1_800_000 ? 10_000 : null);
+}
+
 export type StatusView = 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled' | 'refunded' | 'review';
 
 /** The screen for a platform status. Unknown values read as pending (keep checking). */

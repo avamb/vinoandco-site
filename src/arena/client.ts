@@ -17,6 +17,7 @@ import type {
   CheckoutQuoteRequest,
   CheckoutQuoteResponse,
   CheckoutStatus,
+  CheckoutCancelResponse,
   CheckoutRecoverResponse,
   ReferralOffer,
   FunnelBeacon,
@@ -218,6 +219,15 @@ export function createArenaClient(opts: ArenaClientOptions) {
     return get<CheckoutStatus>(`/v1/public/checkout/${encodeURIComponent(checkoutToken)}`);
   }
 
+  /**
+   * Cancels an order that was not paid. The platform asks the payment provider
+   * first, so the answer may be `paid`; 409 checkout.payment_in_progress: a
+   * payment may still land and nothing was cancelled.
+   */
+  async function cancelCheckout(checkoutToken: string): Promise<CheckoutCancelResponse> {
+    return (await request<CheckoutCancelResponse>(`/v1/public/checkout/${encodeURIComponent(checkoutToken)}/cancel`, { method: 'POST', body: {} })).body!;
+  }
+
   /** Re-captures the same cart after the hold expired (409 when the places are gone). */
   async function recoverCheckout(checkoutToken: string): Promise<CheckoutRecoverResponse> {
     return (await request<CheckoutRecoverResponse>(`/v1/public/checkout/${encodeURIComponent(checkoutToken)}/recover`, { method: 'POST', body: {} })).body!;
@@ -289,7 +299,7 @@ export function createArenaClient(opts: ArenaClientOptions) {
     }
   }
 
-  return { listEvents, getEvent, fetchSnapshot, fetchEventsByIds, quote, startCheckout, checkoutStatus, recoverCheckout, referral, funnel, absolute, requestMyTicketsLink, exchangeMyTicketsToken, myTicketsOrders, myTicketsPdf, revokeMyTicketsSession, sendOrganizerContact, subscribeMarketing };
+  return { listEvents, getEvent, fetchSnapshot, fetchEventsByIds, quote, startCheckout, checkoutStatus, cancelCheckout, recoverCheckout, referral, funnel, absolute, requestMyTicketsLink, exchangeMyTicketsToken, myTicketsOrders, myTicketsPdf, revokeMyTicketsSession, sendOrganizerContact, subscribeMarketing };
 }
 
 export type ArenaClient = ReturnType<typeof createArenaClient>;

@@ -309,3 +309,209 @@ describe('BuyModal', () => {
     expect(calls.find((c) => c.url.includes('checkout/start'))!.body.marketing_consent).toEqual({ accepted: true, text_version: 'v3' });
   });
 });
+
+/** An answer the test gives when it wants to. */
+function later() {
+  let give!: (r: Response) => void;
+  const promise = new Promise<Response>((r) => (give = r));
+  return { give, answer: () => promise as unknown as Response };
+}
+const start201 = () => json({ checkout_token: 'ct-new', redirect_url: 'https://allpay.test/p', expires_at: 'x', pricing: { total: 29000 } }, 201);
+const starts = () => calls.filter((c) => c.url.includes('checkout/start'));
+const primary = () => $<HTMLButtonElement>('.vino-modal-btn-primary');
+const event = (tiers: FeedTier[], p: Partial<FeedSession> = {}) => json({ event: { id: 'e1', sessions: [session(tiers, p)] } });
+
+describe('BuyModal: tickets that went off sale while the buyer types', () => {
+  const vip = tier({ id: 'a', name: 'VIP', current_price: 50000 });
+  const basic = tier({ id: 'b', name: 'Обычный' });
+  const GONE = 'Выбранной категории билетов больше нет в продаже. Выберите другую.';
+  const NONE = 'К сожалению, билеты больше недоступны.';
+
+  it('sold out: says so, PAY is off, the typed details stay', async () => {
+    const live = later();
+    routes['/events/e1'] = live.answer;
+    open([session([tier()])]);
+    fill();
+    live.give(event([tier({ available: 0 })]));
+    await settle();
+    expect($('.vino-step-errors').textContent).toBe(NONE);
+    expect(primary().disabled).toBe(true);
+    expect($<HTMLInputElement>('#vino-field-fullname').value).toBe('Анна Коэн');
+    pay();
+    await settle();
+    expect(starts()).toHaveLength(0);
+  });
+
+  it('sold out on the selection step: says so and "Next" is off', async () => {
+    routes['/events/e1'] = () => event([{ ...vip, available: 0 }, { ...basic, is_open: false }]);
+    open([session([vip, basic])]);
+    await settle();
+    expect($('#vino-modal-title').textContent).toBe('Выбор билета');
+    expect($('.vino-step-errors').textContent).toBe(NONE);
+    expect(primary().disabled).toBe(true);
+  });
+
+  it('a session that left the feed is not replaced by another date', async () => {
+    routes['/events/e1'] = () => event([tier()], { id: 's-other' });
+    open([session([tier()])]);
+    await settle();
+    expect($('.vino-step-errors').textContent).toBe(NONE);
+    expect(primary().disabled).toBe(true);
+  });
+
+  it('replaced category: back to the choice with a message, nothing chosen for the buyer, details kept', async () => {
+    const live = later();
+    routes['/events/e1'] = live.answer;
+    routes['checkout/start'] = start201;
+    open([session([vip])]);
+    fill();
+    live.give(event([{ ...vip, available: 0 }, basic]));
+    await settle();
+    expect($('#vino-modal-title').textContent).toBe('Выбор билета');
+    expect($('.vino-step-errors').textContent).toBe(GONE);
+    const select = $<HTMLSelectElement>('#vino-modal-category');
+    expect(select.value).toBe('');
+    select.value = 'b';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    pay(); // "Next"
+    flushSync();
+    expect($<HTMLInputElement>('#vino-field-email').value).toBe('anna@example.com');
+    expect($<HTMLInputElement>('#vino-field-phone').value).toBe('+972501234567');
+    pay();
+    await settle();
+    expect(starts()[0].body).toMatchObject({ ga_items: [{ tier_id: 'b', quantity: 1 }], expected_total: 29000 });
+  });
+
+  it('fresh data during a payment does not disturb it; after a refusal it is applied', async () => {
+    const live = later();
+    const started = later();
+    routes['/events/e1'] = live.answer;
+    routes['checkout/start'] = started.answer;
+    open([session([vip])]);
+    fill();
+    pay();
+    await settle();
+    live.give(event([{ ...vip, available: 0 }, basic]));
+    await settle();
+    expect($('#vino-modal-title').textContent).toBe('Ваши данные');
+    expect(primary().textContent).toBe('Обработка...');
+    started.give(json({ error: { code: 'reservation.over_capacity', message: '' } }, 409));
+    await settle();
+    expect($('#vino-modal-title').textContent).toBe('Выбор билета');
+    expect($('.vino-step-errors').textContent).toBe(GONE);
+  });
+
+  it('two presses of PAY in one go create one order', async () => {
+    routes['checkout/start'] = start201;
+    open([session([tier()])]);
+    await settle();
+    fill();
+    const b = primary();
+    b.click();
+    b.click();
+    await settle();
+    expect(starts()).toHaveLength(1);
+  });
+});
+
+describe('BuyModal: an unpaid order of the same event', () => {
+  const PAY_URL = 'https://allpay.test/p/old';
+  const order = (p: Record<string, unknown> = {}) => json({ status: 'pending', checkout_token: 'ct-old', checkout_session_id: 'cs', payment_url: PAY_URL, items: [], tickets: [], ...p });
+  const notice = () => document.querySelector<HTMLElement>('.vino-unpaid');
+  const cancel = async () => {
+    notice()!.querySelector('button')!.click();
+    await settle();
+  };
+  beforeEach(() => {
+    sessionStorage.setItem('vc_checkout_token', 'ct-old');
+    sessionStorage.setItem('vc_last_event', JSON.stringify({ path: '/event/premera/', name: 'Премьера' }));
+    routes['checkout/ct-old/cancel'] = () => json({ status: 'cancelled', cancelled: true });
+    routes['checkout/ct-old'] = () => order();
+  });
+
+  it('offers to continue the payment above a form that already works', async () => {
+    const status = later();
+    routes['checkout/ct-old'] = status.answer;
+    open([session([tier()])]);
+    await settle();
+    expect(notice()).toBeNull();
+    fill();
+    status.give(order());
+    await settle();
+    expect(notice()!.textContent).toContain('У вас есть неоплаченный заказ на это мероприятие.');
+    expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+    expect($<HTMLInputElement>('#vino-field-fullname').value).toBe('Анна Коэн');
+    expect(primary().disabled).toBe(false);
+  });
+
+  it.each([
+    ['another event', () => sessionStorage.setItem('vc_last_event', JSON.stringify({ path: '/event/other/', name: 'x' }))],
+    ['a paid order', () => { routes['checkout/ct-old'] = () => order({ status: 'paid' }); }],
+    ['no payment address', () => { routes['checkout/ct-old'] = () => order({ payment_url: null }); }],
+    ['an unsafe payment address', () => { routes['checkout/ct-old'] = () => order({ payment_url: 'javascript:alert(1)' }); }],
+    ['a failed read', () => { routes['checkout/ct-old'] = () => { throw new TypeError('Failed to fetch'); }; }],
+    ['broken storage data', () => sessionStorage.setItem('vc_last_event', '{')],
+  ])('no notice: %s', async (_n, arrange) => {
+    arrange();
+    open([session([tier()])]);
+    await settle();
+    expect(notice()).toBeNull();
+    expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct-old');
+  });
+
+  it('an answer that comes after close is not shown in the next opening', async () => {
+    const first = later();
+    let n = 0;
+    routes['checkout/ct-old'] = () => (++n === 1 ? first.answer() : order({ status: 'paid' }));
+    open([session([tier()])]);
+    $<HTMLButtonElement>('.vino-modal-close').click();
+    flushSync();
+    $('#buy').click();
+    flushSync();
+    first.give(order());
+    await settle();
+    expect(n).toBe(2);
+    expect(notice()).toBeNull();
+  });
+
+  it('cancel removes the notice, forgets the token and reads the places again', async () => {
+    let n = 0;
+    routes['/events/e1'] = () => event([tier({ available: ++n === 1 ? 0 : 1 })]);
+    open([session([tier()])]);
+    await settle();
+    expect(primary().disabled).toBe(true); // the unpaid order holds the last place
+    await cancel();
+    expect(calls.find((c) => c.url.endsWith('/v1/public/checkout/ct-old/cancel'))).toMatchObject({ method: 'POST', body: {} });
+    expect(notice()).toBeNull();
+    expect(sessionStorage.getItem('vc_checkout_token')).toBeNull();
+    expect(n).toBe(2);
+    expect(primary().disabled).toBe(false);
+    expect(document.querySelector('.vino-step-errors')).toBeNull();
+  });
+
+  it('a cancel answered "paid" leads to the order instead of a second payment', async () => {
+    routes['checkout/ct-old/cancel'] = () => json({ status: 'paid', cancelled: false });
+    open([session([tier()])]);
+    await settle();
+    await cancel();
+    expect(notice()!.textContent).toContain('Этот заказ уже оплачен.');
+    expect(notice()!.querySelector('a')!.href).toBe('https://new.vinoandco.events/order-status/');
+    expect(notice()!.querySelector('button')).toBeNull();
+    expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct-old');
+  });
+
+  it.each([
+    ['409 checkout.payment_in_progress', () => json({ error: { code: 'checkout.payment_in_progress', message: '' } }, 409), 'Оплата ещё обрабатывается. Проверьте статус через минуту.'],
+    ['a network error', () => { throw new TypeError('Failed to fetch'); }, 'Не удалось отменить заказ. Попробуйте ещё раз.'],
+  ])('a cancel refused by %s keeps the notice and the token', async (_n, answer, message) => {
+    routes['checkout/ct-old/cancel'] = answer as () => Response;
+    open([session([tier()])]);
+    await settle();
+    await cancel();
+    expect(notice()!.querySelector('[role="alert"]')!.textContent).toBe(message);
+    expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+    expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct-old');
+    expect(primary().disabled).toBe(false);
+  });
+});

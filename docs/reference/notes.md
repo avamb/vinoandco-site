@@ -43,6 +43,6 @@ Icons: Facebook and Instagram are Font Awesome Free brand icons (CC BY 4.0), as 
 | Purchase modal | `vino-modal` on admin-ajax, WooCommerce order, `bil24_add_to_cart` | Same markup, texts (plugin i18n) and CSS (`modal-booking.css` with its !important values folded in), on `checkout/quote` and `checkout/start` | Seat-map variant (§5.2, П-1) after the switch |
 | Quantity beyond a price step | Spill into the next Bil24 category at its price | Capped at the step's free places until the feed names the next step (`price_step.next_tier_id`, П-4); then two `ga_items` | П-4 |
 | Thank-you page | Elementor page 1250 / 1760 / 2126 (saved as `html/*-thankyou.html`), share buttons by Elementor JS | Same texts; status from the platform; share buttons as plain links (no third-party script on a personal page); "My tickets in my account" goes to `/my-tickets/` | П-7 «Мои билеты» (built, waits for the platform routes) |
-| Expired order | WP `vino-allpay-payment-window` | "Take the seats again" (`/recover`); the AllPay link after a recover depends on the platform | Platform: new payment link after recover |
+| Expired order | WP `vino-allpay-payment-window` | "Choose tickets again" (link to the event); the `/recover` call is not used | None |
 
 Gate buttons: "מאשר" green `#2e7d32` / hover `#256628`, "לא מאשר" light grey `#e0e0e0` with `#333` text (Elementor kit 542 custom CSS), fixed 2026-11-06.

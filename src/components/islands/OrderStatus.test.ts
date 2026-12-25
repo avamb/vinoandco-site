@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import OrderStatus from './OrderStatus.svelte';
 import ru from '../../i18n/ru.json';
-import { nextPollDelay, takeToken, viewOf } from '../../lib/order-status.ts';
+import en from '../../i18n/en.json';
+import he from '../../i18n/he.json';
+import { nextPollDelay, nextUnpaidPollDelay, takeToken, viewOf } from '../../lib/order-status.ts';
 
 type Call = { url: string; method: string };
 let calls: Call[];
@@ -125,16 +127,21 @@ describe('OrderStatus', () => {
     expect(document.querySelector<HTMLAnchorElement>('a.vc-btn')!.href).toBe('https://allpay.test/p/1');
   });
 
-  it('an expired order can take the seats again; seats already gone are said plainly', async () => {
+  it('an expired order leads back to its event, or to the events list, without /recover', async () => {
     statuses = [{ ...pending, status: 'expired' }];
-    routes['/recover'] = () => json({ error: { code: 'reservation.over_capacity', message: '' } }, 409);
     start('?checkout_token=ct');
     await settle();
     expect(text()).toContain('Время на оплату истекло');
-    document.querySelector<HTMLButtonElement>('.vc-order button')!.click();
+    expect(document.querySelector('.vc-order button')).toBeNull();
+    let link = document.querySelector<HTMLAnchorElement>('.vc-order a.vc-btn--primary')!;
+    expect([link.textContent, link.getAttribute('href')]).toEqual(['Выбрать билеты снова', '/upcoming-events/']);
+    unmount(component!);
+    sessionStorage.setItem('vc_last_event', JSON.stringify({ path: '/event/premera/', name: 'Премьера' }));
+    start();
     await settle();
-    expect(calls.find((c) => c.url.endsWith('/recover'))!.method).toBe('POST');
-    expect(text()).toContain('Места уже заняли. Выберите билеты снова.');
+    link = document.querySelector<HTMLAnchorElement>('.vc-order a.vc-btn--primary')!;
+    expect([link.textContent, link.getAttribute('href')]).toEqual(['Выбрать билеты снова', '/event/premera/']);
+    expect(calls.some((c) => c.url.includes('/recover'))).toBe(false);
   });
 
   it('shows "Refer a friend" only when the programme answers', async () => {
@@ -185,5 +192,147 @@ describe('OrderStatus', () => {
     expect(block).toContain('19:30');
     expect(block).toContain('Винотека');
     expect(document.querySelector<HTMLAnchorElement>('.vc-order__tickets a')!.href).toBe('https://api.test/v1/public/checkout/ct/tickets/tk1/pdf');
+  });
+});
+
+describe('an order that is not paid yet', () => {
+  const PAY_URL = 'https://allpay.test/p/1';
+  const unpaid = { ...pending, payment_url: PAY_URL, event: { event_id: 'e1', session_id: 's1', name: 'Премьера', start_at: '2026-11-21T17:30:00Z', timezone: 'Asia/Jerusalem' } };
+  const paid = { ...unpaid, status: 'paid', payment_url: null, tickets: [{ ticket_id: 'tk1', human_code: 'AB12', pdf_url: '/pdf' }] };
+  const payLink = () => document.querySelector<HTMLAnchorElement>(`#root a[href="${PAY_URL}"]`);
+  const reads = () => calls.filter((c) => c.url.endsWith('/checkout/ct')).length;
+  /** The pay screen at once: the token is already in the tab. */
+  async function reload() {
+    sessionStorage.setItem('vc_checkout_token', 'ct');
+    start();
+    await settle();
+    expect(payLink()).not.toBeNull();
+  }
+  async function cancel() {
+    document.querySelector<HTMLButtonElement>('.vc-order button')!.click();
+    await settle();
+  }
+
+  it('checks at 8 s sharp, then as usual, then every 10 s up to 30 minutes', () => {
+    expect([0, 7_000, 8_000, 20_000, 119_999, 120_000, 1_799_999, 1_800_000].map((x) => nextUnpaidPollDelay(x))).toEqual([2000, 1000, 2000, 5000, 5000, 10_000, 10_000, null]);
+  });
+
+  it('paid within 8 s of the return never shows the pay link', async () => {
+    statuses = [unpaid, unpaid, unpaid, unpaid, paid];
+    start('?checkout_token=ct');
+    for (let ms = 0; ms < 8000; ms += 500) {
+      await settle(ms ? 500 : 0);
+      expect(payLink()).toBeNull();
+      expect(text()).toContain('Проверяем оплату…');
+    }
+    await settle(500);
+    expect(payLink()).toBeNull();
+    expect(text()).toContain('Оплата прошла успешно');
+  });
+
+  it('after 8 s offers to pay or cancel, promises no tickets, and still turns into "paid"', async () => {
+    statuses = [unpaid];
+    start('?checkout_token=ct');
+    await settle();
+    await settle(7900);
+    expect(payLink()).toBeNull();
+    await settle(100);
+    expect(payLink()!.textContent).toBe('Перейти к оплате');
+    expect(text()).toContain('Заказ ещё не оплачен');
+    expect(text()).toContain('Премьера');
+    expect(text()).toContain('Если вы уже оплатили, подождите минуту: страница обновится сама.');
+    expect(document.querySelector('.vc-order button')!.textContent).toBe('Отменить заказ');
+    await settle(10 * 60_000); // long past the usual two minutes
+    expect(text()).not.toMatch(/билет/i);
+    statuses = [paid];
+    await settle(10_000);
+    expect(payLink()).toBeNull();
+    expect(text()).toContain('Оплата прошла успешно');
+    expect(document.querySelectorAll('.vc-order__tickets li')).toHaveLength(1);
+  });
+
+  it('a token from the tab offers payment at once; the checks stop after 30 minutes', async () => {
+    statuses = [unpaid];
+    await reload();
+    await settle(31 * 60_000);
+    const n = reads();
+    await settle(5 * 60_000);
+    expect(reads()).toBe(n);
+    expect(payLink()).not.toBeNull();
+    expect(text()).not.toContain('обновится сама');
+  });
+
+  it('a payment address that is not http(s) is never a link', async () => {
+    statuses = [{ ...unpaid, payment_url: 'javascript:alert(1)' }];
+    sessionStorage.setItem('vc_checkout_token', 'ct');
+    start();
+    await settle();
+    expect(document.querySelector('#root a')).toBeNull();
+    expect(text()).toContain('Проверяем оплату…');
+  });
+
+  it('"Cancel the order" closes it, stops the checks and keeps the token for a reload', async () => {
+    statuses = [unpaid];
+    await reload();
+    routes['/checkout/ct/cancel'] = () => json({ status: 'cancelled', cancelled: true });
+    await cancel();
+    expect(calls.at(-1)).toMatchObject({ url: 'https://api.test/v1/public/checkout/ct/cancel', method: 'POST' });
+    expect(text()).toContain('Заказ отменён');
+    expect(payLink()).toBeNull();
+    const n = reads();
+    await settle(60_000);
+    expect(reads()).toBe(n);
+    expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct');
+  });
+
+  it('a cancel answered "paid" shows the paid screen and reads the tickets, even when the read lags behind', async () => {
+    statuses = [unpaid];
+    await reload();
+    routes['/checkout/ct/cancel'] = () => json({ status: 'paid', cancelled: false });
+    await cancel();
+    expect(text()).toContain('Оплата прошла успешно');
+    expect(payLink()).toBeNull();
+    statuses = [paid];
+    await settle(2000);
+    expect(document.querySelectorAll('.vc-order__tickets li')).toHaveLength(1);
+  });
+
+  it('a status read sent before the cancel does not bring the order back', async () => {
+    statuses = [unpaid];
+    await reload();
+    let answer!: (r: Response) => void;
+    const plain = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => (String(input).endsWith('/checkout/ct') ? new Promise<Response>((r) => (answer = r)) : plain(input, init)));
+    await settle(2000);
+    routes['/checkout/ct/cancel'] = () => json({ status: 'cancelled', cancelled: true });
+    await cancel();
+    answer(json(unpaid));
+    await settle();
+    expect(text()).toContain('Заказ отменён');
+  });
+
+  it.each([
+    ['409 checkout.payment_in_progress', () => json({ error: { code: 'checkout.payment_in_progress', message: '' } }, 409), 'Оплата ещё обрабатывается. Проверьте статус через минуту.'],
+    ['a network error', () => { throw new TypeError('Failed to fetch'); }, 'Не удалось отменить заказ. Попробуйте ещё раз.'],
+  ])('a cancel refused by %s keeps the order, the token and the checks', async (_n, answer, message) => {
+    statuses = [unpaid];
+    await reload();
+    routes['/checkout/ct/cancel'] = answer as () => Response;
+    await cancel();
+    expect(document.querySelector('.vc-order__error')!.textContent).toBe(message);
+    expect(payLink()).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('.vc-order button')!.disabled).toBe(false);
+    expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct');
+    statuses = [paid];
+    await settle(2000);
+    expect(text()).toContain('Оплата прошла успешно');
+  });
+
+  it('the three languages carry the same keys', () => {
+    for (const d of [en, he]) {
+      expect(Object.keys(d.orderStatus)).toEqual(Object.keys(ru.orderStatus));
+      expect(Object.keys(d.modal)).toEqual(Object.keys(ru.modal));
+      expect(Object.keys(d.modal.unpaid)).toEqual(Object.keys(ru.modal.unpaid));
+    }
   });
 });
