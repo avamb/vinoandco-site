@@ -114,13 +114,13 @@ describe('OrderStatus', () => {
     expect(calls.length).toBe(n); // final state: no more polling
   });
 
-  it('after 2 minutes of pending says the tickets will come by e-mail and stops', async () => {
+  it('after 2 minutes of pending says the tickets come once the payment is confirmed, and stops', async () => {
     statuses = [pending];
     sessionStorage.setItem('vc_checkout_token', 'ct');
     start();
     await settle();
     await settle(125_000);
-    expect(text()).toContain('Оплата проверяется, билеты придут на e-mail');
+    expect(text()).toContain('Когда она подтвердится, билеты придут на e-mail');
     const polls = calls.filter((c) => c.url.endsWith('/checkout/ct')).length;
     expect(polls).toBe(1 + 10 + 20); // t=0, every 2 s to 20 s, every 5 s to 120 s
     await settle(60_000);
@@ -221,8 +221,8 @@ describe('an order that is not paid yet', () => {
     await settle();
   }
 
-  it('checks at 8 s sharp, then as usual, then every 10 s up to 30 minutes', () => {
-    expect([0, 7_000, 8_000, 20_000, 119_999, 120_000, 1_799_999, 1_800_000].map((x) => nextUnpaidPollDelay(x))).toEqual([2000, 1000, 2000, 5000, 5000, 10_000, 10_000, null]);
+  it('checks at 8 s sharp, then as usual, then every 10 s up to 45 minutes', () => {
+    expect([0, 7_000, 8_000, 20_000, 119_999, 120_000, 2_699_999, 2_700_000].map((x) => nextUnpaidPollDelay(x))).toEqual([2000, 1000, 2000, 5000, 5000, 10_000, 10_000, null]);
   });
 
   it('paid within 8 s of the return never shows the pay link', async () => {
@@ -259,10 +259,10 @@ describe('an order that is not paid yet', () => {
     expect(document.querySelectorAll('.vc-order__tickets li')).toHaveLength(1);
   });
 
-  it('a token from the tab offers payment at once; the checks stop after 30 minutes', async () => {
+  it('a token from the tab offers payment at once; the checks stop after 45 minutes', async () => {
     statuses = [unpaid];
     await reload();
-    await settle(31 * 60_000);
+    await settle(46 * 60_000);
     const n = reads();
     await settle(5 * 60_000);
     expect(reads()).toBe(n);
@@ -355,11 +355,11 @@ describe('an order that is not paid yet', () => {
     expect(text()).toContain('Время на оплату истекло');
   });
 
-  it('that state has a limit of 30 minutes and still never promises tickets', async () => {
+  it('that state has a limit of 45 minutes and still never promises tickets', async () => {
     statuses = [unpaid];
     await reload();
     statuses = [{ ...unpaid, payment_url: null }];
-    await settle(31 * 60_000);
+    await settle(46 * 60_000);
     const n = reads();
     await settle(60_000);
     expect(reads()).toBe(n);

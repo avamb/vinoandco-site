@@ -49,14 +49,14 @@ export function nextPollDelay(elapsedMs: number): number | null {
 /** How long a return from the payment page waits for the confirmation before "Order not paid yet". */
 export const UNPAID_AFTER_MS = 8_000;
 
-const UNPAID_POLL_LIMIT_MS = 1_800_000;
+const UNPAID_POLL_LIMIT_MS = 2_700_000;
 
 /** The payment link is gone but the order is still pending: the platform closes it within a minute. */
 export function nextClosingPollDelay(elapsedMs: number): number | null {
   return elapsedMs < UNPAID_POLL_LIMIT_MS ? 5_000 : null;
 }
 
-/** Polling of a pending order that can still be paid: as above, then every 10 s up to 30 minutes. */
+/** Polling of a pending order that can still be paid: as above, then every 10 s up to 45 minutes (longer than the payment window). */
 export function nextUnpaidPollDelay(elapsedMs: number): number | null {
   // One check falls exactly on the moment the screen may change.
   if (elapsedMs < UNPAID_AFTER_MS) return Math.min(2_000, UNPAID_AFTER_MS - elapsedMs);
