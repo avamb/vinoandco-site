@@ -9,8 +9,8 @@
   import { onDestroy, onMount } from 'svelte';
   import { createArenaClient, ArenaApiError } from '../../arena/client.ts';
   import type { CheckoutStatus, ReferralOffer } from '../../arena/types.ts';
-  import { isFinal, nextPollDelay, shareLinks, takeToken, viewOf, type StatusView } from '../../lib/order-status.ts';
-  import { LAST_EVENT_KEY, fmt } from '../../lib/purchase.ts';
+  import { UNPAID_AFTER_MS, nextClosingPollDelay, nextPollDelay, nextUnpaidPollDelay, shareLinks, takeToken, viewOf, type StatusView } from '../../lib/order-status.ts';
+  import { LAST_EVENT_KEY, fmt, isPaymentInProgress, paymentLink } from '../../lib/purchase.ts';
   import { formatWhen } from '../../lib/when.ts';
 
   type Strings = Record<string, string>;
@@ -21,13 +21,15 @@
     /** Site paths in the page's language. */
     myTicketsPath: string;
     upcomingPath: string;
+    /** Event page address in the page's language with `{slug}` in place of the slug. */
+    eventPathPattern: string;
     /** Absolute URL the share buttons share (the WordPress page shared the events list). */
     shareUrl: string;
     contactEmail: string;
     /** BCP 47 tag of the page language for the date. */
     intl?: string;
   }
-  let { t, apiBase, feedToken, myTicketsPath, upcomingPath, shareUrl, contactEmail, intl = 'ru-RU' }: Props = $props();
+  let { t, apiBase, feedToken, myTicketsPath, upcomingPath, eventPathPattern, shareUrl, contactEmail, intl = 'ru-RU' }: Props = $props();
 
   // svelte-ignore state_referenced_locally
   const client = createArenaClient({ apiBase, feedToken, timeoutMs: 20_000 });
@@ -37,32 +39,60 @@
   let view = $state<StatusView | 'none' | 'error'>('pending');
   let slow = $state(false);
   let referral = $state<ReferralOffer | null>(null);
-  let recovering = $state(false);
-  let recoverMessage = $state('');
+  /** The order is pending and nobody confirmed a payment in time: offer to pay or cancel. */
+  let unpaid = $state(false);
+  /** The order had a payment link: without it the time to pay is over, not the payment confirmed. */
+  let payable = $state(false);
+  let closing = $state(false);
+  let cancelling = $state(false);
+  let cancelMessage = $state('');
   let eventLink = $state<{ path: string; name: string } | null>(null);
   let started = 0;
+  /** From when a pending answer means "not paid yet". */
+  let unpaidFrom = 0;
+  /** The cancel route said "paid": a status read that lags behind must not offer to pay again. */
+  let knownPaid = false;
+  /** Grows on every cancel, so a status read sent before it is not applied after it. */
+  let run = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let alive = true;
 
   const links = $derived(shareLinks(shareUrl, t.share));
   const ev = $derived(status?.event ?? null);
+  const payUrl = $derived(paymentLink(status?.payment_url));
+  /** The page of this order's event; the remembered one always belongs to the same token. */
+  const eventHref = $derived(ev?.slug ? eventPathPattern.replace('{slug}', encodeURIComponent(ev.slug)) : (eventLink?.path ?? upcomingPath));
+  const eventLabel = $derived(ev?.slug ? ev.name : (eventLink?.name ?? t.toEvents));
 
   async function poll() {
     if (!token || !alive) return;
+    const mine = run;
     try {
       const s = await client.checkoutStatus(token);
-      status = s;
-      view = viewOf(s.status);
+      if (mine !== run || !alive) return;
+      const v = viewOf(s.status);
+      if (v !== 'pending') knownPaid = false;
+      if (!knownPaid) {
+        status = s;
+        view = v;
+        const link = v === 'pending' && paymentLink(s.payment_url) !== null;
+        if (link) payable = true;
+        unpaid = link && Date.now() >= unpaidFrom;
+        closing = v === 'pending' && payable && !link && Date.now() >= unpaidFrom;
+        if (v !== 'pending') cancelMessage = '';
+      }
       if (view === 'paid' && !referral) void loadReferral();
     } catch (e) {
+      if (mine !== run || !alive) return;
       if (e instanceof ArenaApiError && e.status === 404) {
         view = 'error';
         return;
       }
       /* a failed poll is retried on the schedule below */
     }
-    if (view !== 'pending' && view !== 'error') return;
-    const delay = nextPollDelay(Date.now() - started);
+    if (view !== 'pending' && !knownPaid) return;
+    const elapsed = Date.now() - started;
+    const delay = view !== 'pending' || !payable ? nextPollDelay(elapsed) : payUrl ? nextUnpaidPollDelay(elapsed) : nextClosingPollDelay(elapsed);
     if (delay === null) {
       slow = true;
       return;
@@ -79,21 +109,36 @@
     }
   }
 
-  async function recover() {
-    if (!token) return;
-    recovering = true;
-    recoverMessage = '';
+  /** The answered status decides the screen: the order may turn out to be paid. */
+  async function cancelOrder() {
+    if (!token || cancelling) return;
+    cancelling = true;
+    cancelMessage = '';
+    run++;
+    if (timer) clearTimeout(timer);
+    let closed = false;
     try {
-      await client.recoverCheckout(token);
-      slow = false;
-      started = Date.now();
-      view = 'pending';
-      await poll();
+      const r = await client.cancelCheckout(token);
+      if (!alive) return;
+      const v = viewOf(r.status);
+      if (v === 'pending') cancelMessage = t.cancelError;
+      else {
+        if (status) status = { ...status, status: r.status };
+        view = v;
+        unpaid = false;
+        knownPaid = v === 'paid';
+        closed = v === 'cancelled' || v === 'expired';
+        slow = false;
+        started = Date.now();
+      }
     } catch (e) {
-      recoverMessage = e instanceof ArenaApiError && e.status === 409 ? t.recoverGone : t.error;
+      if (!alive) return;
+      cancelMessage = isPaymentInProgress(e) ? t.cancelInProgress : t.cancelError;
     } finally {
-      recovering = false;
+      cancelling = false;
     }
+    // Paid: the tickets. Not cancelled or no answer: the order as it is now.
+    if (!closed) void poll();
   }
 
   function pdfHref(path: string) {
@@ -121,6 +166,8 @@
       return;
     }
     started = Date.now();
+    // Back from the payment page: the confirmation may be seconds away. A reload already had its time.
+    unpaidFrom = taken.cleanUrl !== null ? started + UNPAID_AFTER_MS : started;
     void poll();
   });
 
@@ -149,7 +196,17 @@
     <p class="vc-personal__status">{t.error}</p>
     <a class="vc-btn vc-btn--primary" href={myTicketsPath}>{t.myTickets}</a>
   {:else if view === 'pending'}
-    {#if !slow}
+    {#if unpaid && payUrl}
+      <h2 class="vc-order__title">{t.unpaidTitle}</h2>
+      {@render eventBlock()}
+      {#if !slow}<p>{t.unpaidWait}</p>{/if}
+      <p><a class="vc-btn vc-btn--primary" class:is-disabled={cancelling} href={cancelling ? undefined : payUrl} aria-disabled={cancelling ? 'true' : undefined}>{t.payNow}</a></p>
+      <p><button type="button" class="vc-order__cancel" onclick={cancelOrder} disabled={cancelling}>{cancelling ? t.cancelling : t.cancelOrder}</button></p>
+      {#if cancelMessage}<p class="vc-order__error" role="alert">{cancelMessage}</p>{/if}
+    {:else if closing}
+      <p class="vc-personal__status">{t.unpaidClosing}</p>
+      {@render eventBlock()}
+    {:else if !slow || payable}
       <p class="vc-personal__status"><span class="vc-order__spinner" aria-hidden="true"></span>{t.checking}</p>
     {:else}
       <p class="vc-personal__status">{fmt(t.pendingSlow, contactEmail)}</p>
@@ -194,19 +251,17 @@
     <h2 class="vc-order__title">{t.failedTitle}</h2>
     {@render eventBlock()}
     <p>{t.failedText}</p>
-    {#if status?.payment_url}<p><a class="vc-btn vc-btn--primary" href={status.payment_url}>{t.retry}</a></p>{/if}
-    <p><a href={eventLink?.path ?? upcomingPath}>{eventLink?.name ?? t.toEvents}</a></p>
+    {#if payUrl}<p><a class="vc-btn vc-btn--primary" href={payUrl}>{t.retry}</a></p>{/if}
+    <p><a href={eventHref}>{eventLabel}</a></p>
   {:else if view === 'expired'}
     <h2 class="vc-order__title">{t.expiredTitle}</h2>
     {@render eventBlock()}
-    <p><button type="button" class="vc-btn vc-btn--primary" onclick={recover} disabled={recovering}>{t.recover}</button></p>
-    {#if recoverMessage}<p class="vc-order__error" role="alert">{recoverMessage}</p>{/if}
-    <p><a href={eventLink?.path ?? upcomingPath}>{eventLink?.name ?? t.toEvents}</a></p>
+    <p><a class="vc-btn vc-btn--primary" href={eventHref}>{t.chooseAgain}</a></p>
   {:else if view === 'cancelled'}
     <h2 class="vc-order__title">{t.cancelledTitle}</h2>
     {@render eventBlock()}
     <p>{t.cancelledText}</p>
-    <p><a href={eventLink?.path ?? upcomingPath}>{eventLink?.name ?? t.toEvents}</a></p>
+    <p><a href={eventHref}>{eventLabel}</a></p>
   {:else if view === 'refunded'}
     <h2 class="vc-order__title">{t.refundedTitle}</h2>
     {@render eventBlock()}

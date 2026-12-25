@@ -8,7 +8,7 @@
 import Base from '../../layouts/Base.astro';
 import OrderStatus from '../islands/OrderStatus.svelte';
 import { ui, language } from '../../lib/i18n.ts';
-import { pagePath, pagePaths } from '../../lib/routes.ts';
+import { eventPath, pagePath, pagePaths } from '../../lib/routes.ts';
 import { arena, brand, siteUrl, type LanguageCode } from '../../../site.config.ts';
 
 interface Props {
@@ -28,6 +28,7 @@ const t = ui(lang).orderStatus;
         feedToken={arena.feedToken}
         myTicketsPath={pagePath('myTickets', lang)}
         upcomingPath={pagePath('upcoming', lang)}
+        eventPathPattern={eventPath('{slug}', lang)}
         shareUrl={new URL(pagePath('upcoming', lang), siteUrl).href}
         contactEmail={brand.email}
         intl={language(lang).intl}

@@ -114,6 +114,8 @@ docker compose --profile builder up --build -d   # web served from the builder's
   with "Next" and one more step, "Add to your order", holds PAY and "Skip". Without goods nothing changes. Rules in
   `src/arena/shop.ts`; the wire line is `{session_id, variant_id, qty}` (not `quantity`), `max_per_order` is per product
   across its variants, `expected_total` includes the goods. The order status API returns only the combined total, no goods lines.
+- **Unpaid order:** a `pending` order with `payment_url` offers to pay or cancel (order status page 8 s after the return, notice in the modal);
+  the status the platform answers to `/cancel` decides the screen, and tickets are never promised before `paid`.
 - **Purchase with a seat map:** "Continue" holds the seats and starts a live timer;
   closing the modal releases them.
 - **Sales states:** open / soon / sold out / ended, shown as on the original (SOLD OUT

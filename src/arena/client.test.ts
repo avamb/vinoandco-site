@@ -57,6 +57,14 @@ describe('checkout routes', () => {
     expect(JSON.parse(String(init.body)).buyer.email).toBe('a@b.c');
   });
 
+  it('cancels an unpaid order by its token and passes the refusal code on', async () => {
+    const { c, calls } = client((url) => (url.includes('busy') ? json({ error: { code: 'checkout.payment_in_progress', message: '' } }, 409) : json({ checkout_token: 'a/b', status: 'cancelled', cancelled: true })));
+    expect(await c.cancelCheckout('a/b')).toMatchObject({ status: 'cancelled', cancelled: true });
+    expect(calls[0].url).toBe('https://api.test/v1/public/checkout/a%2Fb/cancel');
+    expect(calls[0].init).toMatchObject({ method: 'POST', body: '{}', credentials: 'omit' });
+    await expect(c.cancelCheckout('busy')).rejects.toMatchObject({ status: 409, code: 'checkout.payment_in_progress' });
+  });
+
   it('answers null for a missing referral programme and absolutizes PDF paths', async () => {
     const { c } = client(() => json({ error: { code: 'referral.not_available', message: '' } }, 404));
     expect(await c.referral('t')).toBeNull();

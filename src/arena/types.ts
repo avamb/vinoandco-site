@@ -414,6 +414,13 @@ export interface CheckoutStatus {
   tickets: CheckoutStatusTicket[];
 }
 
+/** POST /v1/public/checkout/{token}/cancel: the public status the order has now. */
+export interface CheckoutCancelResponse {
+  status: CheckoutPublicStatus;
+  /** False when the order was not cancelled (already paid, already expired). */
+  cancelled: boolean;
+}
+
 export interface CheckoutRecoverResponse {
   checkout_token: string;
   expires_at: string;

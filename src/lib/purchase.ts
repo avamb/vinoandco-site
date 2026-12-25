@@ -99,6 +99,21 @@ export function isPromoError(e: unknown): boolean {
   return e instanceof ArenaApiError && e.code.startsWith('promo.');
 }
 
+/** The answer to a cancel while a payment may still land: the order stays. */
+export function isPaymentInProgress(e: unknown): boolean {
+  return e instanceof ArenaApiError && e.code === 'checkout.payment_in_progress';
+}
+
+/** The payment page address when it is a real http(s) link, else null. */
+export function paymentLink(url: string | null | undefined): string | null {
+  try {
+    const u = new URL(url ?? '');
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /** "%s" placeholders in order, as in the WordPress plugin strings. */
 export function fmt(template: string, ...values: (string | number)[]): string {
   let i = 0;
