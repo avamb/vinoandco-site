@@ -26,7 +26,7 @@
     "text": "אנו משתמשים בעוגיות לצורכי אנליטיקה ופרסום.",
     "accept": "אישור",
     "decline": "סירוב",
-    "label": "Cookie Compliance"
+    "label": "הודעה על עוגיות"
   },
   "ageGate": {
     "title": "Vino&Co",
@@ -49,6 +49,7 @@
     "address": "כתובת:",
     "countdown": "עד ההתחלה:",
     "days": "ימים",
+    "today": "היום",
     "doorsOpen": "פתיחת דלתות ב-",
     "sessions": "תאריכים",
     "cancelled": "בוטל",
@@ -86,6 +87,8 @@
     "promoLine": "קוד קופון %s: −%s",
     "promoRemove": "הסר",
     "promoWait": "רגע, בודקים את הקוד...",
+    "promoRecalc": "...מחשבים מחדש",
+    "promoRemoved": "קוד הקופון הוסר.",
     "pay": "לתשלום",
     "processing": "...מעבד",
     "qtyLess": "פחות",
@@ -290,8 +293,8 @@
   },
   "notFound": {
     "title": "הדף לא נמצא",
-    "text": "Oops! Looks Like You Lost Your Way.",
-    "link": "go to home page."
+    "text": "אופס! נראה שהלכתם לאיבוד.",
+    "link": "לעמוד הבית."
   },
   "meta": {
     "siteName": "Vino&Co"

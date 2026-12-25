@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createAttemptKeys, gaItems, localTotal, maxQuantity, offeredTiers, splitQuantity, stepHint } from './cart.ts';
+import { createAttemptKeys, createStartAttempts, gaItems, localTotal, maxQuantity, offeredTiers, splitQuantity, stepHint } from './cart.ts';
 import { attributionFromUrl, captureAttribution } from './attribution.ts';
 import type { CheckoutStartRequest, FeedTier } from './types.ts';
 
@@ -76,6 +76,95 @@ describe('idempotency keys', () => {
     expect(keys.keyFor({ ...body(2), expected_total: 1 })).toBe('k3'); // confirmed new price
     keys.reset();
     expect(keys.keyFor({ ...body(2), expected_total: 1 })).toBe('k4');
+  });
+});
+
+describe('payment attempts', () => {
+  const MIN = 60_000;
+  const body = (p: Partial<CheckoutStartRequest> = {}): CheckoutStartRequest => ({
+    session_id: 's', ga_items: [{ tier_id: 't', quantity: 1 }], buyer: { email: 'a@b.c', name: 'A', phone: '1' }, return_url: 'r', locale: 'ru', expected_total: 100,
+    marketing_consent: { accepted: false, text_version: 'v1' }, consent: { accepted: true }, buyer_context: { tracking_consent: true }, ...p,
+  });
+  function setup() {
+    const clock = { t: Date.parse('2030-01-01T00:00:00Z') };
+    let n = 0;
+    return { clock, a: createStartAttempts({ now: () => clock.t, newKey: () => `k${++n}` }) };
+  }
+  const answer = (expires_at: string) => ({ checkout_token: 'ct', expires_at });
+
+  it('a lost answer: the same order sends the frozen body again, whatever the ad cookies are now', () => {
+    const { a } = setup();
+    const first = a.take(body());
+    a.failed(first, null);
+    const again = a.take(body({ attribution: { utm_source: 'ig', landed_at: 'x' }, buyer_context: { tracking_consent: true, fbp: 'fb.1', ga_client_id: '1.2', page_url: 'p' } }));
+    expect(again.key).toBe('k1');
+    expect(JSON.stringify(again.body)).toBe(JSON.stringify(body()));
+  });
+
+  it.each<[string, Partial<CheckoutStartRequest>]>([
+    ['session', { session_id: 's2' }],
+    ['items', { ga_items: [{ tier_id: 't', quantity: 2 }] }],
+    ['buyer', { buyer: { email: 'x@b.c', name: 'A', phone: '1' } }],
+    ['promo', { promo_code: 'CAT' }],
+    ['goods', { shop_items: [{ session_id: 's', variant_id: 'v', qty: 1 }] }],
+    ['total', { expected_total: 200 }],
+    ['mailing tick', { marketing_consent: { accepted: true, text_version: 'v1' } }],
+    ['terms tick', { consent: { accepted: false } }],
+    ['tracking choice', { buyer_context: { tracking_consent: false } }],
+  ])('another order after a lost answer gets its own key: %s', (_n, change) => {
+    const { a } = setup();
+    a.failed(a.take(body()), null);
+    expect(a.take(body(change)).key).toBe('k2');
+  });
+
+  it.each([[400, 'k2'], [409, 'k2'], [422, 'k2'], [408, 'k1'], [425, 'k1'], [429, 'k1'], [500, 'k1'], [503, 'k1']])('an answer %i: the next press has key %s', (status, key) => {
+    const { a } = setup();
+    a.failed(a.take(body()), status);
+    expect(a.take(body()).key).toBe(key);
+  });
+
+  it('ends 10 minutes after the first lost answer', () => {
+    const { a, clock } = setup();
+    const first = a.take(body());
+    clock.t += MIN / 2; // the request ran for 30 seconds
+    a.failed(first, null);
+    clock.t += 9 * MIN;
+    expect(a.take(body()).key).toBe('k1');
+    a.failed(first, null); // a second loss does not prolong it
+    clock.t += 1 * MIN + 1;
+    expect(a.take(body()).key).toBe('k2');
+  });
+
+  it('a received answer ends it; only a restored page may ask again, and never past expires_at', () => {
+    const { a, clock } = setup();
+    a.accepted(a.take(body()), answer('2030-01-01T00:30:00Z'));
+    expect(a.answeredToken(body())).toBeNull();
+    a.restored();
+    expect(a.answeredToken(body())).toBe('ct');
+    expect(a.take(body()).key).toBe('k1');
+    clock.t += 30 * MIN;
+    expect(a.answeredToken(body())).toBeNull();
+    expect(a.take(body()).key).toBe('k2');
+  });
+
+  it('a received answer without a restore, or with an unreadable expires_at, is never sent again', () => {
+    const one = setup().a;
+    one.accepted(one.take(body()), answer('2030-01-01T00:30:00Z'));
+    expect(one.take(body()).key).toBe('k2');
+    const two = setup().a;
+    two.accepted(two.take(body()), answer('x'));
+    two.restored();
+    expect(two.take(body()).key).toBe('k2');
+  });
+
+  it('a closed order is never sent again; closing another order changes nothing', () => {
+    const { a } = setup();
+    a.accepted(a.take(body()), answer('2030-01-01T00:30:00Z'));
+    a.restored();
+    a.closed('ct-other');
+    expect(a.answeredToken(body())).toBe('ct');
+    a.closed('ct');
+    expect(a.take(body()).key).toBe('k2');
   });
 });
 

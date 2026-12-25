@@ -12,8 +12,9 @@ import BuyModal from '../islands/BuyModal.svelte';
 import { ui } from '../../lib/i18n.ts';
 import { directionsLinks } from '../../lib/directions.ts';
 import { eventPath, pagePath } from '../../lib/routes.ts';
-import { buildNow, daysUntil, formatDate, formatSessionChip, formatTime, reportPhotos, type SiteEvent } from '../../lib/events.ts';
-import { sessionEndsAt } from '../../arena/index.ts';
+import { buildNow, formatDate, formatSessionChip, formatTime, reportPhotos, type SiteEvent } from '../../lib/events.ts';
+import { countdownText, daysUntil } from '../../lib/when.ts';
+import { priceFrom, sessionSalesState } from '../../arena/index.ts';
 import { arena, languages, siteUrl, type LanguageCode } from '../../../site.config.ts';
 import { language } from '../../lib/i18n.ts';
 
@@ -34,12 +35,6 @@ const photos = reportPhotos(event);
 const description = event.descriptionText.slice(0, 160);
 const returnUrl = new URL(pagePath('orderStatus', lang), siteUrl).href;
 const from = event.priceFrom;
-
-function sessionState(s: (typeof sessions)[number]) {
-  if (s.status === 'cancelled') return 'cancelled';
-  if (sessionEndsAt(s) < buildNow) return 'ended';
-  return s.sales_state || 'open';
-}
 ---
 <Base lang={lang} title={`${event.name} — Vino&Co`} description={description} alternates={alternates} noindex={!event.listed || event.test} image={event.poster}>
   <article class="vc-event" data-event-page data-primary-session={primaryId} data-event-id={event.raw.id} data-event-name={event.name} data-api={arena.apiBase} data-feed={event.feedToken} data-past={event.past ? '1' : undefined} data-price={from?.amount} data-currency={from?.currency}>
@@ -68,15 +63,17 @@ function sessionState(s: (typeof sessions)[number]) {
 
       {sessions.map((s) => {
         const stz = s.timezone || tz;
-        const state = sessionState(s);
+        const state = sessionSalesState(s, buildNow);
+        const countdown = state !== 'ended' && state !== 'cancelled' ? countdownText(daysUntil(s.start_at, stz, buildNow), t) : null;
+        const price = priceFrom([s]);
         const venue = event.raw.venues.find((v) => v.session_starts.includes(s.start_at)) ?? event.raw.venues[0];
         const directions = directionsLinks(venue);
         return (
-          <div data-session-block={s.id} hidden={s.id !== primaryId}>
+          <div data-session-block={s.id} data-price={price?.amount} data-currency={price?.currency} hidden={s.id !== primaryId}>
             <div class="vc-event__facts">
               <span>📅 {formatDate(s.start_at, stz)}</span>
               <span>🕖 {formatTime(s.start_at, stz)}</span>
-              {state !== 'ended' && state !== 'cancelled' && <span>⌛{t.countdown} {daysUntil(s.start_at)} {t.days}</span>}
+              {countdown && <span data-countdown={s.start_at} data-tz={stz} data-before={t.countdown} data-days={t.days} data-today={t.today}>⌛{countdown}</span>}
               {event.ageRating && <span>🔞 {event.ageRating}</span>}
               {s.doors_open_at && <span>🚪 {t.doorsOpen} {formatTime(s.doors_open_at, stz)}</span>}
             </div>
@@ -148,40 +145,8 @@ function sessionState(s: (typeof sessions)[number]) {
   )}
 
   <script>
-    import { createArenaClient } from '../../arena/client.ts';
-    import { funnelSessionOpen, funnelStep } from '../../scripts/funnel.ts';
-    import { trackViewContent } from '../../scripts/analytics.ts';
+    import { initEventPage } from '../../scripts/event-page.ts';
 
-    // Preselect the session named in ?session= (old WordPress links point at one date).
-    const page = document.querySelector<HTMLElement>('[data-event-page]');
-    const d = page?.dataset ?? {};
-    const client = d.feed && d.eventId && !d.past ? createArenaClient({ apiBase: d.api || '', feedToken: d.feed }) : null;
-    if (client && d.eventId) {
-      funnelStep(client, 'view', d.eventId);
-      if (d.price && d.currency) trackViewContent({ id: d.eventId, name: d.eventName || '', price: Number(d.price), quantity: 1 }, d.currency);
-    }
-    const wanted = new URL(location.href).searchParams.get('session');
-    const select = (id: string) => {
-      const block = document.querySelector(`[data-session-block="${CSS.escape(id)}"]`);
-      if (!block) return;
-      document.querySelectorAll<HTMLElement>('[data-session-block]').forEach((b) => (b.hidden = b !== block));
-      document.querySelectorAll<HTMLElement>('[data-session-chip]').forEach((c) => {
-        if (c.dataset.sessionChip === id) c.setAttribute('aria-current', 'true');
-        else c.removeAttribute('aria-current');
-      });
-    };
-    if (page && wanted) {
-      select(wanted);
-      if (client && d.eventId) funnelSessionOpen(client, d.eventId, wanted);
-    }
-    document.querySelectorAll<HTMLAnchorElement>('[data-session-chip]').forEach((chip) => {
-      chip.addEventListener('click', (e) => {
-        e.preventDefault();
-        const id = chip.dataset.sessionChip!;
-        select(id);
-        history.replaceState(null, '', `?session=${encodeURIComponent(id)}`);
-        if (client && d.eventId) funnelSessionOpen(client, d.eventId, id);
-      });
-    });
+    initEventPage();
   </script>
 </Base>

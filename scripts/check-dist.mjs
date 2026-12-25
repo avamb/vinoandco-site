@@ -23,6 +23,11 @@ for (const [lang, paths] of Object.entries(required)) {
     if (!/<title>[^<]+<\/title>/.test(html)) errors.push(`${p}: no title`);
     const h1 = (html.match(/<h1[\s>]/g) || []).length;
     if (h1 !== 1) errors.push(`${p}: ${h1} <h1>`);
+    // Pages with event cards: no heading level is skipped.
+    if (p === `/${lang}/`.replace('/ru', '') || p === required[lang][1]) {
+      const levels = [...html.matchAll(/<h([1-6])[\s>]/g)].map((m) => Number(m[1]));
+      if (levels.some((l, i) => l > (levels[i - 1] ?? 0) + 1)) errors.push(`${p}: heading levels skip (${levels.join(' ')})`);
+    }
     if (/\sstyle="/.test(html)) errors.push(`${p}: inline style attribute`);
     if (/(order-status|my-tickets)/.test(p) && !html.includes('noindex')) errors.push(`${p}: personal page without noindex`);
     if (/(order-status|my-tickets)/.test(p) && /googletagmanager|fbevents|tracking/.test(html)) errors.push(`${p}: tracking on a personal page`);

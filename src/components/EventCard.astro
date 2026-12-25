@@ -27,7 +27,7 @@ const clickable = !soldOut && !soon;
   <a class="vc-card__poster" href={href} tabindex={clickable ? undefined : -1} aria-hidden={clickable ? undefined : 'true'}>
     {event.poster && <img src={event.poster} alt={`${event.name} – Poster`} width="640" height="640" loading="lazy" />}
   </a>
-  <h4 class="vc-card__title"><a href={href}>{event.name}</a></h4>
+  <h2 class="vc-card__title"><a href={href}>{event.name}</a></h2>
   {s && (
     <div class="vc-card__meta">
       <span>📅 {formatDate(s.start_at, event.timezone)}</span>

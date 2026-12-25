@@ -12,6 +12,7 @@ import {
   eventSlug,
   isListed,
   isPast,
+  leadSession,
   priceFrom,
   upcomingSessions,
   type EventsSnapshot,
@@ -52,7 +53,7 @@ export interface SiteEvent {
   poster: string | null;
   descriptionHtml: string;
   descriptionText: string;
-  /** Next session (or the last one for a past event). */
+  /** The session the page and the card show: see `leadSession` (the last one for a past event). */
   primary: FeedSession | null;
   sessions: FeedSession[];
   venueName: string;
@@ -77,7 +78,7 @@ function shape(e: FeedEventDetail, o: Required<ShapeOptions>, test: boolean): Si
   const past = isPast(e, o.now);
   const next = upcomingSessions(e, o.now);
   const sorted = [...e.sessions].sort((a, b) => a.start_at.localeCompare(b.start_at));
-  const primary = past ? sorted[sorted.length - 1] ?? null : next[0] ?? sorted[0] ?? null;
+  const primary = past ? sorted[sorted.length - 1] ?? null : leadSession(e, o.now) ?? sorted[0] ?? null;
   const venue = e.venues.find((v) => primary && v.session_starts.includes(primary.start_at)) ?? e.venues[0];
   return {
     raw: e,
@@ -185,11 +186,6 @@ export function formatSessionChip(iso: string, tz: string, lang: LanguageCode): 
   const d = new Date(iso);
   const date = new Intl.DateTimeFormat(intl, { timeZone: tz, day: 'numeric', month: 'long', weekday: 'short' }).format(d);
   return `${date} · ${formatTime(iso, tz)}`;
-}
-
-/** Whole days from the build to the start (the WordPress "До начала: N дней"). */
-export function daysUntil(iso: string): number {
-  return Math.max(0, Math.ceil((new Date(iso).getTime() - buildNow.getTime()) / 86_400_000));
 }
 
 export function formatMoney(minor: number, currency: string, lang: LanguageCode): string {

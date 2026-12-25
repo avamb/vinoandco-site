@@ -156,9 +156,13 @@ Still to add: link check, JSON-LD and hreflang check, axe, Lighthouse.
 - **Tests never call `checkout/start` on the live API** (it creates real holds). Component tests
   run in jsdom (`// @vitest-environment jsdom`) and mount with a cast: Astro's `.svelte` typings
   describe the Astro wrapper. Intl money uses a no-break space before `₪`.
-- **Idempotency-Key per attempt** (`createAttemptKeys`): same body keeps the key (double click,
-  lost answer), any change (quantity, promo, `expected_total` after `checkout.price_changed`) gets
-  a new one; a 409 `idempotency.body_mismatch` resets it.
+- **One payment attempt = one Idempotency-Key and one frozen body** (`createStartAttempts`): after a lost
+  answer the same ORDER part (ad cookies and attribution do not count) sends the first body again, also after the
+  window was closed. Ends on 2xx, a definite 4xx, a cancelled order, 10 minutes. A page restored from the
+  back-forward cache may repeat an answered one only after the status says the order is unpaid. Site forms use the
+  simpler `createAttemptKeys`.
+- **Which session leads** (`leadSession`): first on sale, else first not cancelled, else the first; page, card and
+  modal all take it. Meta / GA4 ids are the SESSION id everywhere, as in the platform's Purchase.
 - **Platform event slugs before П-5:** `src/data/event-slugs.json` (display number -> slug) then
   `e<display_number>`. `redirects.yaml` entries with `platform: true` are checked only on builds
   from the real feed (`CHECK_PLATFORM_EVENTS=1`, set by the builder).

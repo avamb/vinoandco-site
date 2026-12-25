@@ -20,11 +20,11 @@
   import { createArenaClient, ArenaApiError, ArenaNetworkError } from '../../arena/client.ts';
   import { readAttribution } from '../../arena/attribution.ts';
   import { buildBuyerContext } from '../../arena/buyer-context.ts';
-  import { createAttemptKeys, EMAIL_RE, gaItems, isSellable, isSoldOut, localTotal, maxQuantity, offeredTiers, stepHint } from '../../arena/cart.ts';
+  import { createStartAttempts, EMAIL_RE, gaItems, isSellable, isSoldOut, localTotal, maxQuantity, offeredTiers, stepHint } from '../../arena/cart.ts';
   import { fitSelection, offersForSession, shopItems, shopLines, shopTotal, withStock, type ShopSelection } from '../../arena/shop.ts';
   import type { CheckoutStartRequest, FeedEventDetail, FeedSession, FeedTier, PricingBreakdown, ShopOffers } from '../../arena/types.ts';
   import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY, errorKey, fmt, goodsErrorKey, isPaymentInProgress, isPromoError, nav, paymentLink, type ErrorKey, type GoodsErrorKey } from '../../lib/purchase.ts';
-  import { viewOf } from '../../lib/order-status.ts';
+  import { viewOf, type StatusView } from '../../lib/order-status.ts';
   import { readConsent } from '../../scripts/consent.ts';
   import { trackAddToCart, trackBeginCheckout } from '../../scripts/analytics.ts';
   import { setAdvancedMatching } from '../../scripts/matching.ts';
@@ -35,7 +35,7 @@
     selectTitle: string; contactTitle: string; close: string; category: string; choose: string; soldOutSuffix: string;
     selectCategory: string; next: string; qty: string; timer: string; fullName: string; fullNamePlaceholder: string;
     phone: string; phonePlaceholder: string; email: string; promoToggle: string; promoPlaceholder: string; promoApply: string;
-    promoChecking: string; promoApplied: string; promoLine: string; promoRemove: string; promoWait: string; pay: string;
+    promoChecking: string; promoApplied: string; promoLine: string; promoRemove: string; promoWait: string; promoRecalc: string; promoRemoved: string; pay: string;
     processing: string; qtyLess: string; qtyMore: string; back: string; ticket: string; pcs: string; stepLeft: string; fillRequired: string; invalidEmail: string;
     priceError: string; consent: string; consentTerms: string; consentPrivacy: string; priceChanged: string; categoryGone: string; noTickets: string;
     unpaid: { text: string; pay: string; cancel: string; cancelling: string; inProgress: string; error: string; paid: string; changed: string; closed: string; view: string };
@@ -64,7 +64,8 @@
 
   // svelte-ignore state_referenced_locally
   const client = createArenaClient({ apiBase, feedToken, timeoutMs: 30_000 });
-  const keys = createAttemptKeys();
+  /** Lives as long as the page: closing and reopening the dialog keeps the attempt. */
+  const attempts = createStartAttempts();
 
   // svelte-ignore state_referenced_locally
   let sessions = $state<FeedSession[]>(initialSessions);
@@ -91,6 +92,15 @@
   let promoBusy = $state(false);
   let promoResult = $state<{ ok: boolean; text: string } | null>(null);
   let requoteTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The tickets `promoQuote` was given for. */
+  let quotedFor = $state('');
+  /** The code being checked now. */
+  let askedCode: string | null = null;
+  /** Grows with every question about a code: an answer to an older one is dropped. */
+  let quotes = 0;
+
+  /** AddToCart goes out once per opening. */
+  let cartReported = false;
 
   let marketingTicked = $state(false);
   let marketingDiscount = $state(true);
@@ -112,8 +122,8 @@
   /** Back from the payment page: PAY waits for the state of the order it created. */
   let checking = $state(false);
   let checkTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The order the current attempt key created: once that order is over, the key must not bring it back. */
-  let keyToken: string | null = null;
+  /** Grows with every read of an order's status: a slower older answer never overwrites a newer one. */
+  let orderReads = 0;
   /** Grows on every open and close: an answer that belongs to another opening is dropped. */
   let opening = 0;
   let reads = 0;
@@ -128,11 +138,16 @@
   const sellable = $derived(tiers.filter(isSellable));
   const needsPicker = $derived(sellable.length > 1);
   const unavailable = $derived(sellable.length === 0);
-  const payOff = $derived(paying || cancelling || checking || unavailable);
+  const payOff = $derived(paying || cancelling || checking || unavailable || recalculating);
+  /** What PAY says while it waits. */
+  const busyLabel = $derived(paying || checking ? t.processing : recalculating ? t.promoRecalc : null);
   const message = $derived(unavailable ? t.noTickets : stepError);
   const tier = $derived<FeedTier | undefined>(tiers.find((x) => x.id === tierId));
   const cap = $derived(tier ? maxQuantity(tier) : 1);
   const local = $derived(tier ? localTotal(tier, qty, session?.service_fee_percent) : null);
+  const ticketsKey = $derived(`${tierId}:${qty}`);
+  /** The discounted price on hand is for another quantity: show no total and do not sell until the new one comes. */
+  const recalculating = $derived(promoCode !== null && quotedFor !== ticketsKey);
   const total = $derived(promoCode && promoQuote ? promoQuote.total : (local?.total ?? 0));
   const currency = $derived(tier?.currency ?? 'ILS');
   const offers = $derived(session && tier && tier.admits !== false ? offersForSession(eventOffers, session.id, currency, goodsNow) : null);
@@ -158,7 +173,8 @@
     if (!tier) return '';
     const parts = [t.ticket];
     if (qty > 1) parts.push(`${qty} ${t.pcs}`);
-    if (total > 0 || tier.pricing_mode === 'free') parts.push(money(total));
+    if (recalculating) parts.push(t.promoRecalc);
+    else if (total > 0 || tier.pricing_mode === 'free') parts.push(money(total));
     if (hint && qty <= hint.left) parts.push(fmt(t.stepLeft, hint.left, money(hint.nextPrice)));
     return parts.join(' · ');
   });
@@ -185,6 +201,7 @@
     stepError = '';
     fieldErrors = {};
     qty = 1;
+    cancelQuote();
     promoOpen = false;
     promoInput = '';
     promoCode = null;
@@ -195,17 +212,22 @@
     chosen = {};
     ageConfirmed = false;
     ageError = false;
-    keyToken = null;
-    keys.reset();
   }
 
+  /** Named by its session, as the page view and the platform's purchase event name it. */
   function item() {
-    return { id: tier?.id ?? eventId, name: eventName, price: tier?.current_price ?? 0, quantity: qty };
+    return { id: selectedSessionId, name: eventName, price: tier?.current_price ?? 0, quantity: qty };
   }
 
   function showContacts() {
     step = 'contacts';
     funnelStep(client, 'seats_chosen', eventId, selectedSessionId);
+  }
+
+  /** The buyer's first own action in this opening: "Next", a quantity, typing, PAY. Opening the window is not one. */
+  function reportCart() {
+    if (cartReported || !tier) return;
+    cartReported = true;
     trackAddToCart(item(), total, currency);
   }
 
@@ -215,6 +237,7 @@
     selectedSessionId = id || sessionId || (sessions[0]?.id ?? '');
     resetForm();
     tierId = '';
+    cartReported = false;
     categoryLost = false;
     deferred = null;
     unpaid = null;
@@ -257,7 +280,7 @@
     sessions = fresh.sessions;
     pickDefault();
     await settleCategory();
-    if (qty > cap) qty = cap;
+    if (qty > cap) setQty(cap);
   }
 
   /** The payment did not start: now the data that came meanwhile may change the steps. */
@@ -289,7 +312,8 @@
       tierId = '';
       categoryLost = true;
       stepError = t.categoryGone;
-      if (requoteTimer) clearTimeout(requoteTimer);
+      cancelQuote();
+      promoResult = null;
     }
     if (step !== 'selection') {
       step = 'selection';
@@ -304,15 +328,15 @@
     try {
       const token = sessionStorage.getItem(CHECKOUT_TOKEN_KEY);
       if (!token) return;
+      const read = ++orderReads;
       const s = await client.checkoutStatus(token);
+      if (read !== orderReads) return;
       // Another token by now: PAY has just created a new order.
       if (mine !== opening || sessionStorage.getItem(CHECKOUT_TOKEN_KEY) !== token) return;
       if (s.event?.event_id !== eventId) return;
       const v = viewOf(s.status);
       const link = paymentLink(s.payment_url);
-      const closed = v === 'cancelled' || v === 'expired';
-      if (closed) forgetToken(token);
-      if (closed || v === 'paid' || v === 'refunded') forgetKey(token);
+      const closed = settleOrder(token, v);
       if (v === 'pending') {
         if (link) unpaid = { token, state: 'pending', link };
         else if (returned) unpaid = null;
@@ -333,8 +357,12 @@
     checkTimer = null;
   }
 
-  /** The page came back from the browser's back-forward cache with the dialog open. */
+  /**
+   * The page came back from the browser's back-forward cache. PAY is busy while the order is read, 3 s at
+   * most; pressed after that it asks for the status itself (`mayResend`), so nothing goes out unchecked.
+   */
   async function onReturn() {
+    attempts.restored();
     paying = false;
     if (open) {
       const mine = opening;
@@ -348,10 +376,12 @@
     if (!paying) await applyDeferred();
   }
 
-  function forgetKey(token: string) {
-    if (keyToken !== token) return;
-    keyToken = null;
-    keys.reset();
+  /** The status the platform gave this order: once it is not pending, its attempt must never bring it back. True when it was closed unpaid. */
+  function settleOrder(token: string, v: StatusView): boolean {
+    if (v !== 'pending') attempts.closed(token);
+    const closed = v === 'cancelled' || v === 'expired';
+    if (closed) forgetToken(token);
+    return closed;
   }
 
   function forgetToken(token: string) {
@@ -371,10 +401,8 @@
     try {
       const r = await client.cancelCheckout(token);
       const v = viewOf(r.status);
-      const closed = v === 'cancelled' || v === 'expired';
-      if (closed) forgetToken(token);
+      const closed = settleOrder(token, v);
       if (mine !== opening) return;
-      if (closed || v === 'paid' || v === 'refunded') forgetKey(token);
       cancelling = false;
       if (v === 'pending') {
         cancelMessage = t.unpaid.error;
@@ -411,7 +439,7 @@
     open = false;
     opening++;
     document.body.classList.remove('vino-modal-open');
-    if (requoteTimer) clearTimeout(requoteTimer);
+    cancelQuote();
     const back = opener;
     opener = null;
     if (back?.isConnected) setTimeout(() => back.focus(), 0);
@@ -446,11 +474,13 @@
       return;
     }
     if (qty > cap) qty = cap;
+    cancelQuote();
     promoCode = null;
     promoQuote = null;
     promoResult = null;
     categoryLost = false;
     showContacts();
+    reportCart();
   }
 
   function back() {
@@ -460,36 +490,64 @@
 
   function setQty(n: number) {
     qty = Math.max(1, Math.min(cap, n));
-    if (promoCode) {
-      if (requoteTimer) clearTimeout(requoteTimer);
-      requoteTimer = setTimeout(() => void quotePromo(promoCode!, true), 250);
-    }
+    const code = promoCode ?? askedCode;
+    if (!code) return;
+    cancelQuote();
+    // Back at the quantity the price on hand is for.
+    if (promoCode && !recalculating) return;
+    askedCode = code;
+    promoBusy = true;
+    requoteTimer = setTimeout(() => void quotePromo(code), 250);
   }
 
-  async function quotePromo(code: string, requote = false) {
+  /** The buyer pressed − or +. */
+  function changeQty(n: number) {
+    setQty(n);
+    reportCart();
+  }
+
+  /** Forget the question about a code that is waiting or on its way. */
+  function cancelQuote() {
+    quotes++;
+    if (requoteTimer) clearTimeout(requoteTimer);
+    requoteTimer = null;
+    askedCode = null;
+    promoBusy = false;
+  }
+
+  /** The code does not apply. When the discount was already in the price, say that it is gone. */
+  function dropPromo(reason: string) {
+    promoResult = { ok: false, text: promoCode ? `${t.promoRemoved} ${reason}` : reason };
+    if (promoCode) promoOpen = true;
+    promoCode = null;
+    promoQuote = null;
+  }
+
+  async function quotePromo(code: string) {
     if (!tier || !session) return;
-    const asked = tierId;
+    cancelQuote();
+    const mine = quotes;
+    const asked = ticketsKey;
+    askedCode = code;
     promoBusy = true;
-    if (!requote) promoResult = { ok: true, text: t.promoChecking };
+    if (!promoCode) promoResult = { ok: true, text: t.promoChecking };
     try {
       const q = await client.quote({ session_id: session.id, ga_items: gaItems(tier, qty), promo_code: code });
-      if (asked !== tierId) promoResult = null;
-      else if (q.promo_applied) {
+      if (mine !== quotes) return;
+      if (q.promo_applied) {
         promoCode = code;
         promoQuote = q.pricing;
+        quotedFor = asked;
         promoResult = { ok: true, text: `✓ ${t.promoApplied}` };
       } else {
-        promoCode = null;
-        promoQuote = null;
-        promoResult = { ok: false, text: t.errors.promoNotApplicable };
+        dropPromo(t.errors.promoNotApplicable);
       }
     } catch (e) {
-      promoCode = null;
-      promoQuote = null;
-      promoResult = { ok: false, text: t.errors[errorKey(e)] };
-    } finally {
-      promoBusy = false;
+      if (mine !== quotes) return;
+      dropPromo(t.errors[errorKey(e)]);
     }
+    askedCode = null;
+    promoBusy = false;
   }
 
   function applyPromo() {
@@ -502,7 +560,7 @@
   }
 
   function removePromo() {
-    if (requoteTimer) clearTimeout(requoteTimer);
+    cancelQuote();
     promoCode = null;
     promoQuote = null;
     promoInput = '';
@@ -609,6 +667,7 @@
     stepError = '';
     fieldErrors = {};
     if (!canPay()) return settleCategory();
+    reportCart();
     if (promoBusy) {
       stepError = t.promoWait;
       return;
@@ -638,11 +697,34 @@
 
   /** PAY: from "Your details" when there are no goods, else from the goods step. */
   async function send() {
-    if (paying || cancelling || checking) return;
+    if (paying || cancelling || checking || recalculating) return;
     stepError = '';
     if (!canPay()) return settleCategory();
     await submit();
     if (!paying) await applyDeferred();
+  }
+
+  /**
+   * The restored page would get the order it already created again: only while that order is unpaid.
+   * One closed unpaid makes way for a new order (true as well); with the status unknown nothing is sent.
+   */
+  async function mayResend(token: string): Promise<boolean> {
+    const mine = opening;
+    orderReads++;
+    try {
+      const v = viewOf((await client.checkoutStatus(token)).status);
+      const closed = settleOrder(token, v);
+      if (mine !== opening) return false;
+      if (closed) unpaid = null;
+      if (closed || v === 'pending') return true;
+      // Paid after all (or being checked): the order status page shows it.
+      unpaid = { token, state: v === 'paid' ? 'paid' : 'changed', link: returnUrl };
+    } catch (e) {
+      if (mine !== opening) return false;
+      stepError = t.errors[errorKey(e)];
+    }
+    paying = false;
+    return false;
   }
 
   async function submit() {
@@ -656,13 +738,15 @@
       }
     }
     paying = true;
-    keyToken = null;
     matchBuyer();
-    const body = buildRequest();
-    const key = keys.keyFor(body);
+    const request = buildRequest();
+    const answered = attempts.answeredToken(request);
+    if (answered && !(await mayResend(answered))) return;
+    const attempt = attempts.take(request);
+    const { body } = attempt;
     try {
-      const res = await client.startCheckout(body, key);
-      keyToken = res.checkout_token;
+      const res = await client.startCheckout(body, attempt.key);
+      attempts.accepted(attempt, res);
       try {
         sessionStorage.setItem(CHECKOUT_TOKEN_KEY, res.checkout_token);
         sessionStorage.setItem(LAST_EVENT_KEY, JSON.stringify({ path: eventPath, name: eventName }));
@@ -675,7 +759,7 @@
       trackBeginCheckout(item(), paid, currency);
       nav.go(res.redirect_url);
     } catch (e) {
-      if (e instanceof ArenaApiError && e.code === 'idempotency.body_mismatch') keys.reset();
+      attempts.failed(attempt, e instanceof ArenaApiError ? e.status : null);
       const goodsKey = body.shop_items ? goodsErrorKey(e) : null;
       if (goodsKey) {
         // PAY stays off until the goods are read again.
@@ -700,7 +784,7 @@
       paying = false;
       if (isPromoError(e)) removePromo();
       if (e instanceof ArenaApiError && (e.code === 'marketing.discount_used' || e.code === 'marketing.discount_unavailable')) marketingDiscount = false;
-      // A lost answer keeps its key: pressing PAY again returns the same checkout, never a second one.
+      // A lost answer keeps its attempt: pressing PAY again returns the same checkout, never a second one.
       stepError = t.errors[e instanceof ArenaNetworkError ? (e.timeout ? 'timeout' : 'generic') : errorKey(e)];
     }
   }
@@ -736,7 +820,7 @@
 </script>
 
 {#snippet orderSummary()}
-  {#if summary}<div class="vino-booking-summary">{summary}{#each goodsLines as l (l.variantId)}<div class="vino-goods-line"><span><bdi>{l.title}</bdi>{`\u00a0×\u00a0${l.quantity}`}</span><span>{money(l.unitPrice * l.quantity)}</span></div>{/each}{#if goodsLines.length}<div class="vino-goods-line vino-goods-total"><span>{t.goods.total}</span><span>{money(payTotal)}</span></div>{/if}</div>{/if}
+  {#if summary}<div class="vino-booking-summary">{summary}{#each goodsLines as l (l.variantId)}<div class="vino-goods-line"><span><bdi>{l.title}</bdi>{`\u00a0×\u00a0${l.quantity}`}</span><span>{money(l.unitPrice * l.quantity)}</span></div>{/each}{#if goodsLines.length}<div class="vino-goods-line vino-goods-total"><span>{t.goods.total}</span><span>{recalculating ? t.promoRecalc : money(payTotal)}</span></div>{/if}</div>{/if}
 {/snippet}
 
 {#if open}
@@ -778,19 +862,19 @@
           {@render orderSummary()}
           <GoodsStep t={t.goods} {offers} {chosen} onChange={setGoods} {money} imageUrl={client.absolute} showAge={goodsLines.length > 0} {minAge} bind:ageConfirmed {ageError} disabled={paying} />
           {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={payOff}>{paying ? t.processing : t.pay}</button>
+          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={payOff}>{busyLabel ?? t.pay}</button>
           {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={payOff}>{t.goods.skip}</button>{/if}
           <button type="button" class="vino-modal-back-link" onclick={() => showStep('contacts')} disabled={paying}>{t.back}</button>
         </div>
       {:else}
-        <div class="vino-modal-step">
+        <div class="vino-modal-step" oninput={reportCart}>
           {@render orderSummary()}
           <div class="vino-modal-field">
             <label for="vino-modal-qty">{t.qty}</label>
             <div class="vino-qty-row">
-              <button type="button" class="vino-qty-btn" aria-label={t.qtyLess} onclick={() => setQty(qty - 1)} disabled={qty <= 1}>&minus;</button>
+              <button type="button" class="vino-qty-btn" aria-label={t.qtyLess} onclick={() => changeQty(qty - 1)} disabled={qty <= 1}>&minus;</button>
               <input type="number" id="vino-modal-qty" value={qty} min="1" max={cap} readonly />
-              <button type="button" class="vino-qty-btn" aria-label={t.qtyMore} onclick={() => setQty(qty + 1)} disabled={qty >= cap}>+</button>
+              <button type="button" class="vino-qty-btn" aria-label={t.qtyMore} onclick={() => changeQty(qty + 1)} disabled={qty >= cap}>+</button>
             </div>
           </div>
           <p class="vino-modal-timer">{t.timer}</p>
@@ -822,10 +906,10 @@
                       {promoBusy ? '...' : promoCode ? '✓' : t.promoApply}
                     </button>
                   </div>
-                  {#if promoResult}<div class="vino-promo-result" class:success={promoResult.ok && promoCode} class:error={!promoResult.ok}>{promoResult.text}</div>{/if}
+                  {#if promoResult}<div class="vino-promo-result" role="status" class:success={promoResult.ok && promoCode} class:error={!promoResult.ok}>{promoResult.text}</div>{/if}
                   {#if promoCode && promoQuote}
                     <div class="vino-promo-line">
-                      <span>{fmt(t.promoLine, promoCode, money(promoQuote.discount, promoQuote.currency))}</span>
+                      <span>{recalculating ? t.promoRecalc : fmt(t.promoLine, promoCode, money(promoQuote.discount, promoQuote.currency))}</span>
                       <button type="button" class="vino-promo-remove" aria-label={t.promoRemove} onclick={removePromo}>&times;</button>
                     </div>
                   {/if}
@@ -852,7 +936,7 @@
           {/if}
 
           {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={payOff}>{paying ? t.processing : offers ? t.next : t.pay}</button>
+          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={payOff}>{busyLabel ?? (offers ? t.next : t.pay)}</button>
           {#if needsPicker}<button type="button" class="vino-modal-back-link" onclick={back}>{t.back}</button>{/if}
         </div>
       {/if}
