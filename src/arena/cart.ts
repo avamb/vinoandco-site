@@ -2,7 +2,7 @@
  * General-admission cart rules shared by every site's purchase modal (spec 62
  * §5.1, §5.4). Pure functions; the modal only renders what they return.
  */
-import type { FeedSession, FeedTier, GaItem } from './types.ts';
+import type { CheckoutStartRequest, CheckoutStartResponse, FeedSession, FeedTier, GaItem } from './types.ts';
 
 /** The modal never sells more than this many tickets in one order (WP: max 10). */
 export const MAX_TICKETS = 10;
@@ -88,11 +88,10 @@ export function stepHint(t: FeedTier, threshold = 10): { left: number; nextPrice
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * One Idempotency-Key per payment attempt (§5.4): the same request sent again
- * (double click, lost answer) keeps its key and gets the same checkout back;
- * a changed request (other quantity, a confirmed new price, another promo)
- * gets a new key, because the platform answers a reused key with another body
- * with 409 idempotency.body_mismatch.
+ * One Idempotency-Key per submission of a site form: the same request sent again
+ * (double click, lost answer) keeps its key, a changed one gets a new key,
+ * because the platform answers a reused key with another body with
+ * 409 idempotency.body_mismatch. Purchases use `createStartAttempts`.
  */
 export function createAttemptKeys(newKey: () => string = defaultKey) {
   let current: { key: string; fingerprint: string } | null = null;
@@ -105,6 +104,96 @@ export function createAttemptKeys(newKey: () => string = defaultKey) {
     /** Forget the key: the next attempt is a new one even with the same body. */
     reset() {
       current = null;
+    },
+  };
+}
+
+/** After a lost answer the same order is the same attempt for this long. */
+export const START_ATTEMPT_TTL_MS = 10 * 60 * 1000;
+
+export interface StartAttempt {
+  readonly key: string;
+  /** The request exactly as first sent. */
+  readonly body: CheckoutStartRequest;
+}
+
+interface KeptAttempt extends StartAttempt {
+  match: string;
+  /** Until when it may be sent again, unless an answer came. */
+  until: number;
+  lost: boolean;
+  /** The order the platform answered with; sent again only from a restored page. */
+  accepted: { token: string; until: number; restored: boolean } | null;
+}
+
+/**
+ * What an attempt is recognised by: the order part of the body. Ad cookies,
+ * click ids and attribution change by themselves between two presses, so they
+ * are left out; the tracking choice stays. The order of the lines does not matter.
+ */
+function orderPart(body: CheckoutStartRequest): string {
+  const { attribution: _attribution, buyer_context, ...order } = body;
+  return JSON.stringify({ ...order, tracking_consent: buyer_context?.tracking_consent }, (_k, v: unknown) =>
+    Array.isArray(v) ? v.map((x) => JSON.stringify(x)).sort() : v,
+  );
+}
+
+/**
+ * One payment attempt = one Idempotency-Key and one frozen body (§5.4). An
+ * answer can be lost after the platform created the order: the next press for
+ * the same order sends the very same request and gets the same checkout, never
+ * a second one (another body under one key is 409 idempotency.body_mismatch).
+ * Memory only: the body names the buyer.
+ */
+export function createStartAttempts(deps: { now?: () => number; newKey?: () => string } = {}) {
+  const now = deps.now ?? Date.now;
+  const newKey = deps.newKey ?? defaultKey;
+  let current: KeptAttempt | null = null;
+
+  function kept(body: CheckoutStartRequest): KeptAttempt | null {
+    if (!current || current.match !== orderPart(body)) return null;
+    const a = current.accepted;
+    const usable = a ? a.restored && now() < a.until : now() <= current.until;
+    return usable ? current : null;
+  }
+
+  return {
+    /** The kept attempt when it is for this very order, else a new one. */
+    take(body: CheckoutStartRequest): StartAttempt {
+      const same = kept(body);
+      if (same) return same;
+      current = { key: newKey(), body: JSON.parse(JSON.stringify(body)) as CheckoutStartRequest, match: orderPart(body), until: now() + START_ATTEMPT_TTL_MS, lost: false, accepted: null };
+      return current;
+    },
+    /** Token of the order this body would get again: ask for its status first, only an unpaid one may be sent again. */
+    answeredToken(body: CheckoutStartRequest): string | null {
+      return kept(body)?.accepted?.token ?? null;
+    },
+    /** 2xx: over, unless the browser restores this page from its back-forward cache. */
+    accepted(attempt: StartAttempt, res: Pick<CheckoutStartResponse, 'checkout_token' | 'expires_at'>) {
+      if (current !== attempt) return;
+      current.accepted = { token: res.checkout_token, until: Date.parse(res.expires_at) || 0, restored: false };
+    },
+    /**
+     * No answer (`status` null) or a refusal. 408, 425 and 429 are refused before the platform looks
+     * at the key and a 5xx may come after the order was created: neither settles the attempt.
+     */
+    failed(attempt: StartAttempt, status: number | null) {
+      if (current !== attempt) return;
+      if (status !== null && status < 500 && status !== 408 && status !== 425 && status !== 429) {
+        current = null;
+      } else if (!current.lost) {
+        current.lost = true;
+        current.until = now() + START_ATTEMPT_TTL_MS;
+      }
+    },
+    /** The page came back from the back-forward cache. */
+    restored() {
+      if (current?.accepted) current.accepted.restored = true;
+    },
+    /** The order with this token is closed: it must never be answered again. */
+    closed(token: string) {
+      if (current?.accepted?.token === token) current = null;
     },
   };
 }

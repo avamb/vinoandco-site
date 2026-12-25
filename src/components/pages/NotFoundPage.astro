@@ -1,5 +1,5 @@
 ---
-/** 404 (Elementor template 1224): the same English template on every language, as on WordPress. */
+/** 404 (Elementor template 1224): the English template on ru and en, as on WordPress; Hebrew has its own text. */
 import Base from '../../layouts/Base.astro';
 import { ui } from '../../lib/i18n.ts';
 import { pagePath } from '../../lib/routes.ts';
@@ -24,7 +24,7 @@ const figures = ['/_site/img/w1.png', '/_site/img/c4.png', '/_site/img/w3.png'];
           </div>
         ))}
       </div>
-      <h1 class="vc-404__text" lang="en">{t.text} <a href={pagePath('home', lang)}>{t.link}</a></h1>
+      <h1 class="vc-404__text" lang={lang === 'he' ? undefined : 'en'}>{t.text} <a href={pagePath('home', lang)}>{t.link}</a></h1>
     </div>
   </section>
 </Base>

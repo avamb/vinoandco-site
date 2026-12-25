@@ -343,7 +343,9 @@ h6 { color: var(--vc-muted); font-size: var(--vc-accent-size); font-weight: var(
 .vc-event__sessions { list-style: none; margin: 0 0 30px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .vc-event__sessions a { display: inline-block; padding: var(--space-2) var(--space-4); border: 1px solid var(--vc-primary); border-radius: var(--radius-md); font-size: 15px; }
 .vc-event__sessions a[aria-current='true'] { background: var(--vc-primary); color: #fff; }
-.vc-event__sessions .is-cancelled { text-decoration: line-through; opacity: 0.6; }
+.vc-event__sessions .is-cancelled { text-decoration: line-through; }
+/* The selected chip keeps full contrast (white on wine red); dimmed it fell to 3.9:1. */
+.vc-event__sessions .is-cancelled a:not([aria-current='true']) { opacity: 0.6; }
 .vc-event__map { margin: 30px 0; }
 .vc-event__map iframe { width: 100%; height: 320px; border: 0; border-radius: var(--radius-md); }
 .vc-event__past-note { margin: 20px 0; padding: 14px 18px; background: rgba(130, 33, 33, 0.08); border-radius: var(--radius-md); }

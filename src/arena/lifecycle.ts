@@ -26,6 +26,22 @@ export function upcomingSessions(e: FeedEventDetail, now: Date = new Date()): Fe
     .sort((a, b) => a.start_at.localeCompare(b.start_at));
 }
 
+/** The state of one session: a cancelled or finished one is never on sale, whatever the feed says. */
+export function sessionSalesState(s: FeedSession, now: Date = new Date()): SalesState {
+  if (s.status === 'cancelled') return 'cancelled';
+  if (sessionEndsAt(s) < now) return 'ended';
+  return s.sales_state || 'open';
+}
+
+/**
+ * The session a page and a card show first: the first one on sale, else the
+ * first upcoming one that is not cancelled, else the first upcoming one.
+ */
+export function leadSession(e: FeedEventDetail, now: Date = new Date()): FeedSession | null {
+  const next = upcomingSessions(e, now);
+  return next.find((s) => sessionSalesState(s, now) === 'open') ?? next.find((s) => s.status !== 'cancelled') ?? next[0] ?? null;
+}
+
 /** `unlisted` events get a page with noindex but never appear in lists (§6.3). */
 export function isListed(e: FeedEvent): boolean {
   return e.visibility !== 'unlisted';
@@ -41,7 +57,7 @@ export function eventSalesState(e: FeedEventDetail, now: Date = new Date()): Sal
     const allCancelled = e.sessions.length > 0 && e.sessions.every((s) => s.status === 'cancelled');
     return allCancelled ? 'cancelled' : 'ended';
   }
-  const states = next.map((s) => s.sales_state || 'open');
+  const states = next.map((s) => sessionSalesState(s, now));
   for (const st of ['open', 'soon', 'sold_out', 'cancelled', 'ended'] as const) {
     if (states.includes(st)) return st;
   }

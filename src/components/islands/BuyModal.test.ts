@@ -8,6 +8,7 @@ import { flushSync, mount, unmount, type Component } from 'svelte';
 import BuyModal from './BuyModal.svelte';
 import ru from '../../i18n/ru.json';
 import { nav } from '../../lib/purchase.ts';
+import * as analytics from '../../scripts/analytics.ts';
 import type { FeedSession, FeedTier } from '../../arena/types.ts';
 
 function tier(p: Partial<FeedTier> = {}): FeedTier {
@@ -310,6 +311,313 @@ describe('BuyModal', () => {
   });
 });
 
+const PLUS = '.vino-qty-row .vino-qty-btn:last-child';
+const MINUS = '.vino-qty-row .vino-qty-btn:first-child';
+const click = (sel: string) => {
+  $<HTMLElement>(sel).click();
+  flushSync();
+};
+
+describe('BuyModal: analytics', () => {
+  const twoTiers = () => [tier({ id: 'a', name: 'VIP' }), tier({ id: 'b', name: 'Обычный' })];
+
+  it.each<[string, () => void]>([
+    ['a quantity', () => click(PLUS)],
+    ['typing', () => type('#vino-field-fullname', 'А')],
+    ['PAY', () => pay()],
+  ])('one category: add_to_cart comes with %s, not with the window, once per opening', async (_n, act) => {
+    const add = vi.spyOn(analytics, 'trackAddToCart').mockImplementation(() => {});
+    open([session([tier()])]);
+    await settle();
+    expect(add).not.toHaveBeenCalled();
+    act();
+    fill();
+    click(PLUS);
+    pay();
+    flushSync();
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0]![0].id).toBe('s1');
+    click('.vino-modal-close');
+    click('#buy');
+    await settle();
+    expect(add).toHaveBeenCalledTimes(1);
+    click(PLUS);
+    expect(add).toHaveBeenCalledTimes(2);
+  });
+
+  it('several categories: add_to_cart comes with "Next"', async () => {
+    const add = vi.spyOn(analytics, 'trackAddToCart').mockImplementation(() => {});
+    open([session(twoTiers())]);
+    await settle();
+    const select = $<HTMLSelectElement>('#vino-modal-category');
+    select.value = 'a';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(add).not.toHaveBeenCalled();
+    pay(); // "Next"
+    flushSync();
+    expect(add).toHaveBeenCalledTimes(1);
+    click('.vino-modal-back-link');
+    pay();
+    flushSync();
+    expect(add).toHaveBeenCalledTimes(1);
+  });
+
+  it('begin_checkout names the session too', async () => {
+    const begin = vi.spyOn(analytics, 'trackBeginCheckout').mockImplementation(() => {});
+    routes['checkout/start'] = start201;
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    expect(begin.mock.calls[0]![0].id).toBe('s1');
+  });
+});
+
+describe('BuyModal: the same attempt after a lost answer', () => {
+  const key = (i: number) => starts()[i]!.headers['Idempotency-Key'];
+  const lost = () => {
+    throw new TypeError('Failed to fetch');
+  };
+  const restore = () => {
+    const e = new Event('pageshow') as Event & { persisted?: boolean };
+    e.persisted = true;
+    window.dispatchEvent(e);
+    flushSync();
+  };
+  const accepted = () => json({ checkout_token: 'ct-1', redirect_url: 'https://allpay.test/p', expires_at: new Date(Date.now() + 1_800_000).toISOString(), pricing: { total: 29000 } }, 201);
+  const status = (s: string) => () => json({ status: s, checkout_token: 'ct-1', checkout_session_id: 'cs', payment_url: 'https://allpay.test/p', event: { event_id: 'e1' }, items: [], tickets: [] });
+
+  it('survives closing the window and a cookie that appeared meanwhile: same key, same body', async () => {
+    let n = 0;
+    routes['checkout/start'] = () => (++n === 1 ? lost() : accepted());
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    click('.vino-modal-close');
+    document.cookie = '_fbp=fb.1.9.9; path=/';
+    click('#buy');
+    await settle();
+    pay();
+    await settle();
+    document.cookie = '_fbp=; path=/; max-age=0';
+    expect(starts()).toHaveLength(2);
+    expect(key(1)).toBe(key(0));
+    expect(starts()[1]!.body).toEqual(starts()[0]!.body);
+    expect(nav.go).toHaveBeenCalledTimes(1);
+  });
+
+  it('a throwing ad script does not stop the buyer from reaching the payment page', async () => {
+    const begin = vi.spyOn(analytics, 'trackBeginCheckout').mockImplementation(() => {
+      throw new Error('fbq is broken');
+    });
+    routes['checkout/start'] = accepted;
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    begin.mockRestore();
+    expect(nav.go).toHaveBeenCalledWith('https://allpay.test/p');
+    expect(starts()).toHaveLength(1);
+  });
+
+  /** The status could not be read when the page came back: PAY has to ask for it itself. */
+  async function payAndComeBack(answer: () => Response) {
+    let reads = 0;
+    routes['checkout/start'] = accepted;
+    routes['checkout/ct-1'] = () => (++reads === 1 ? lost() : answer());
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    restore();
+    await settle();
+    expect(document.querySelector('.vino-unpaid')).toBeNull();
+    pay();
+    await settle();
+  }
+
+  it('back from the payment page, the order still unpaid: the same checkout again', async () => {
+    await payAndComeBack(status('pending'));
+    expect(starts()).toHaveLength(2);
+    expect(key(1)).toBe(key(0));
+    expect(nav.go).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['cancelled', 'expired'])('back from the payment page, the order %s: a new order', async (s) => {
+    await payAndComeBack(status(s));
+    expect(starts()).toHaveLength(2);
+    expect(key(1)).not.toBe(key(0));
+  });
+
+  it('back from the payment page, the order paid: no second order, the notice leads to it', async () => {
+    await payAndComeBack(status('paid'));
+    expect(starts()).toHaveLength(1);
+    expect($('.vino-unpaid').textContent).toContain('Этот заказ уже оплачен.');
+    expect(primary().disabled).toBe(false);
+  });
+
+  it('back from the payment page, the status unknown: nothing is sent', async () => {
+    await payAndComeBack(lost);
+    expect(starts()).toHaveLength(1);
+    expect($('.vino-step-errors').textContent).toBe('Ошибка. Попробуйте снова.');
+    expect(primary().disabled).toBe(false);
+  });
+
+  it('PAY pressed after the 3 s, the read still open: busy, nothing sent until the status is known', async () => {
+    const first = later();
+    const second = later();
+    let reads = 0;
+    routes['checkout/start'] = accepted;
+    routes['checkout/ct-1'] = () => (++reads === 1 ? first.answer() : second.answer());
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    restore();
+    expect(primary().textContent).toBe('Обработка...');
+    await new Promise((r) => setTimeout(r, 3_100));
+    flushSync();
+    pay();
+    await settle();
+    expect(starts()).toHaveLength(1);
+    expect(primary().disabled).toBe(true);
+    second.give(status('paid')());
+    await settle();
+    first.give(status('pending')()); // the older answer comes last and changes nothing
+    await settle();
+    expect(starts()).toHaveLength(1);
+    expect($('.vino-unpaid').textContent).toContain('Этот заказ уже оплачен.');
+  });
+
+  it('an order cancelled in the window is not sent again', async () => {
+    routes['checkout/start'] = accepted;
+    routes['checkout/ct-1/cancel'] = () => json({ status: 'cancelled', cancelled: true });
+    routes['checkout/ct-1'] = status('pending');
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    restore();
+    click('.vino-modal-close');
+    click('#buy');
+    await settle();
+    $<HTMLButtonElement>('.vino-unpaid button').click();
+    await settle();
+    pay();
+    await settle();
+    expect(starts()).toHaveLength(2);
+    expect(key(1)).not.toBe(key(0));
+  });
+});
+
+describe('BuyModal: promo code and quantity', () => {
+  const quoted = (total: number, discount: number) => json({ pricing: { subtotal: total + discount, discount, total, currency: 'ILS', unit_price: 29000, quantity: 1, platform_fee: 0, provider_fee: 0, tax: 0 }, promo_applied: true, marketing_discount_applied: false });
+  const summary = () => $('.vino-booking-summary').textContent!;
+  const requote = () => new Promise((r) => setTimeout(r, 280)).then(settle);
+  async function withPromo() {
+    routes['checkout/quote'] = () => quoted(26100, 2900);
+    routes['checkout/start'] = start201;
+    open([session([tier()])]);
+    await settle();
+    fill();
+    click('.vino-promo-toggle');
+    type('.vino-promo-row input', 'CAT');
+    click('.vino-promo-apply');
+    await settle();
+    expect(summary()).toContain('261');
+  }
+
+  it('shows no old total and does not sell until the new price comes', async () => {
+    await withPromo();
+    const next = later();
+    routes['checkout/quote'] = next.answer;
+    click(PLUS);
+    const check = () => {
+      expect(summary()).not.toContain('261');
+      expect(summary()).toContain('Пересчитываем...');
+      expect(primary().disabled).toBe(true);
+      expect(primary().textContent).toBe('Пересчитываем...');
+    };
+    check();
+    await requote();
+    check();
+    next.give(quoted(52200, 5800));
+    await settle();
+    expect(summary()).toContain('522');
+    expect(primary().disabled).toBe(false);
+    pay();
+    await settle();
+    expect(starts()[0]!.body).toMatchObject({ ga_items: [{ tier_id: 't1', quantity: 2 }], promo_code: 'CAT', expected_total: 52200 });
+  });
+
+  it('ignores the answer for an older quantity', async () => {
+    await withPromo();
+    const two = later();
+    const three = later();
+    routes['checkout/quote'] = (c) => (c.body.ga_items[0].quantity === 2 ? two.answer() : three.answer());
+    click(PLUS);
+    await requote();
+    click(PLUS);
+    await requote();
+    two.give(quoted(52200, 5800));
+    await settle();
+    expect(summary()).not.toContain('522');
+    expect(primary().disabled).toBe(true);
+    three.give(quoted(78300, 8700));
+    await settle();
+    expect(summary()).toContain('783');
+    // and an older answer that comes last does not win either
+    expect(primary().disabled).toBe(false);
+  });
+
+  it('a quantity changed while the code is checked for the first time asks again for the new one', async () => {
+    const one = later();
+    routes['checkout/quote'] = (c) => (c.body.ga_items[0].quantity === 1 ? one.answer() : quoted(52200, 5800));
+    open([session([tier()])]);
+    await settle();
+    click('.vino-promo-toggle');
+    type('.vino-promo-row input', 'CAT');
+    click('.vino-promo-apply');
+    click(PLUS);
+    one.give(quoted(26100, 2900));
+    await requote();
+    expect(summary()).toContain('522');
+  });
+
+  it('back at the first quantity keeps the price on hand', async () => {
+    await withPromo();
+    click(PLUS);
+    click(MINUS);
+    expect(summary()).toContain('261');
+    expect(primary().disabled).toBe(false);
+  });
+
+  it('a failed recalculation removes the code, says so and sells at the full price', async () => {
+    await withPromo();
+    routes['checkout/quote'] = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    click('.vino-promo-toggle'); // the box is folded: it opens for the message
+    click(PLUS);
+    await requote();
+    expect($('.vino-promo-result').textContent).toBe('Промокод убран. Ошибка. Попробуйте снова.');
+    expect(summary()).toContain('580');
+    expect(primary().disabled).toBe(false);
+    pay();
+    await settle();
+    expect(starts()[0]!.body.promo_code).toBeUndefined();
+    expect(starts()[0]!.body.expected_total).toBe(58000);
+  });
+});
+
 /** An answer the test gives when it wants to. */
 function later() {
   let give!: (r: Response) => void;
@@ -500,7 +808,7 @@ describe('BuyModal: an unpaid order of the same event', () => {
     /** PAY creates `ct-old`, the browser leaves and restores the page with the dialog open. */
     async function payAndReturn(status: () => Response) {
       sessionStorage.clear();
-      routes['checkout/start'] = () => json({ checkout_token: 'ct-old', redirect_url: PAY_URL, expires_at: 'x', pricing: { total: 29000 } }, 201);
+      routes['checkout/start'] = () => json({ checkout_token: 'ct-old', redirect_url: PAY_URL, expires_at: new Date(Date.now() + 1_800_000).toISOString(), pricing: { total: 29000 } }, 201);
       routes['checkout/ct-old'] = status;
       open([session([tier()])]);
       await settle();
