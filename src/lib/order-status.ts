@@ -3,23 +3,26 @@
  * island stays a renderer and the rules are tested on their own.
  */
 import type { CheckoutPublicStatus } from '../arena/types.ts';
-import { CHECKOUT_TOKEN_KEY } from './purchase.ts';
+import { CHECKOUT_TOKEN_KEY, LAST_EVENT_KEY } from './purchase.ts';
 
 export interface KeyValueStore {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem(key: string): void;
 }
 
 /**
  * The checkout token: from the address (return from AllPay, link in the
  * reminder e-mail) or, after a reload, from the tab's sessionStorage. The
  * token never stays in the address: `cleanUrl` is the address without it.
+ * The remembered event belongs to the stored token and goes with it.
  */
 export function takeToken(href: string, store: KeyValueStore | null): { token: string | null; cleanUrl: string | null } {
   const url = new URL(href);
   const fromUrl = url.searchParams.get('checkout_token');
   if (fromUrl) {
     try {
+      if (store && store.getItem(CHECKOUT_TOKEN_KEY) !== fromUrl) store.removeItem(LAST_EVENT_KEY);
       store?.setItem(CHECKOUT_TOKEN_KEY, fromUrl);
     } catch {
       /* storage blocked: this view still works */
@@ -46,11 +49,18 @@ export function nextPollDelay(elapsedMs: number): number | null {
 /** How long a return from the payment page waits for the confirmation before "Order not paid yet". */
 export const UNPAID_AFTER_MS = 8_000;
 
+const UNPAID_POLL_LIMIT_MS = 1_800_000;
+
+/** The payment link is gone but the order is still pending: the platform closes it within a minute. */
+export function nextClosingPollDelay(elapsedMs: number): number | null {
+  return elapsedMs < UNPAID_POLL_LIMIT_MS ? 5_000 : null;
+}
+
 /** Polling of a pending order that can still be paid: as above, then every 10 s up to 30 minutes. */
 export function nextUnpaidPollDelay(elapsedMs: number): number | null {
   // One check falls exactly on the moment the screen may change.
   if (elapsedMs < UNPAID_AFTER_MS) return Math.min(2_000, UNPAID_AFTER_MS - elapsedMs);
-  return nextPollDelay(elapsedMs) ?? (elapsedMs < 1_800_000 ? 10_000 : null);
+  return nextPollDelay(elapsedMs) ?? (elapsedMs < UNPAID_POLL_LIMIT_MS ? 10_000 : null);
 }
 
 export type StatusView = 'pending' | 'paid' | 'failed' | 'expired' | 'cancelled' | 'refunded' | 'review';

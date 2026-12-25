@@ -359,6 +359,23 @@ describe('BuyModal: tickets that went off sale while the buyer types', () => {
     expect(primary().disabled).toBe(true);
   });
 
+  it('reopening with a date that is gone does not put another date in its place', async () => {
+    routes['/events/e1'] = () => event([tier()], { id: 's-other' });
+    open([session([tier()])]);
+    await settle();
+    $<HTMLButtonElement>('.vino-modal-close').click();
+    flushSync();
+    routes['/events/e1'] = () => json({}, 503);
+    $('#buy').click();
+    await settle();
+    fill();
+    expect($('.vino-step-errors').textContent).toBe(NONE);
+    expect(primary().disabled).toBe(true);
+    pay();
+    await settle();
+    expect(starts()).toHaveLength(0);
+  });
+
   it('replaced category: back to the choice with a message, nothing chosen for the buyer, details kept', async () => {
     const live = later();
     routes['/events/e1'] = live.answer;
@@ -417,7 +434,7 @@ describe('BuyModal: tickets that went off sale while the buyer types', () => {
 
 describe('BuyModal: an unpaid order of the same event', () => {
   const PAY_URL = 'https://allpay.test/p/old';
-  const order = (p: Record<string, unknown> = {}) => json({ status: 'pending', checkout_token: 'ct-old', checkout_session_id: 'cs', payment_url: PAY_URL, items: [], tickets: [], ...p });
+  const order = (p: Record<string, unknown> = {}) => json({ status: 'pending', checkout_token: 'ct-old', checkout_session_id: 'cs', payment_url: PAY_URL, event: { event_id: 'e1', session_id: 's1', name: 'Премьера', start_at: '2030-11-21T18:30:00Z' }, items: [], tickets: [], ...p });
   const notice = () => document.querySelector<HTMLElement>('.vino-unpaid');
   const cancel = async () => {
     notice()!.querySelector('button')!.click();
@@ -446,18 +463,104 @@ describe('BuyModal: an unpaid order of the same event', () => {
   });
 
   it.each([
-    ['another event', () => sessionStorage.setItem('vc_last_event', JSON.stringify({ path: '/event/other/', name: 'x' }))],
+    ['another event', () => { routes['checkout/ct-old'] = () => order({ event: { event_id: 'e-other' } }); }],
+    ['an answer without the event', () => { routes['checkout/ct-old'] = () => order({ event: null }); }],
     ['a paid order', () => { routes['checkout/ct-old'] = () => order({ status: 'paid' }); }],
     ['no payment address', () => { routes['checkout/ct-old'] = () => order({ payment_url: null }); }],
     ['an unsafe payment address', () => { routes['checkout/ct-old'] = () => order({ payment_url: 'javascript:alert(1)' }); }],
     ['a failed read', () => { routes['checkout/ct-old'] = () => { throw new TypeError('Failed to fetch'); }; }],
-    ['broken storage data', () => sessionStorage.setItem('vc_last_event', '{')],
   ])('no notice: %s', async (_n, arrange) => {
     arrange();
     open([session([tier()])]);
     await settle();
     expect(notice()).toBeNull();
     expect(sessionStorage.getItem('vc_checkout_token')).toBe('ct-old');
+  });
+
+  it('finds the order made on the page of another language', async () => {
+    sessionStorage.setItem('vc_last_event', JSON.stringify({ path: '/en/event/premera/', name: 'Premiere' }));
+    open([session([tier()])]);
+    await settle();
+    expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+  });
+
+  it('the pay link is not clickable while the order is being cancelled', async () => {
+    const slow = later();
+    routes['checkout/ct-old/cancel'] = slow.answer;
+    open([session([tier()])]);
+    await settle();
+    await cancel();
+    expect(notice()!.querySelector('a')!.hasAttribute('href')).toBe(false);
+    slow.give(json({ error: { code: 'checkout.payment_in_progress', message: '' } }, 409));
+    await settle();
+    expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+  });
+
+  describe('browser "Back" from the payment page', () => {
+    /** PAY creates `ct-old`, the browser leaves and restores the page with the dialog open. */
+    async function payAndReturn(status: () => Response) {
+      sessionStorage.clear();
+      routes['checkout/start'] = () => json({ checkout_token: 'ct-old', redirect_url: PAY_URL, expires_at: 'x', pricing: { total: 29000 } }, 201);
+      routes['checkout/ct-old'] = status;
+      open([session([tier()])]);
+      await settle();
+      fill();
+      pay();
+      await settle();
+      const e = new Event('pageshow');
+      Object.defineProperty(e, 'persisted', { value: true });
+      window.dispatchEvent(e);
+      flushSync();
+    }
+    const keyOf = (i: number) => starts()[i].headers['Idempotency-Key'];
+
+    it.each([
+      ['cancelled', 'Прошлый заказ закрыт без оплаты. Можно оформить новый.', null],
+      ['expired', 'Прошлый заказ закрыт без оплаты. Можно оформить новый.', null],
+      ['paid', 'Этот заказ уже оплачен.', 'https://new.vinoandco.events/order-status/'],
+    ])('%s: says so, and the next PAY is a new attempt', async (status, words, href) => {
+      await payAndReturn(() => order({ status }));
+      expect(primary().disabled).toBe(true);
+      await settle();
+      expect(notice()!.textContent).toContain(words);
+      expect(notice()!.querySelector('a')?.href ?? null).toBe(href);
+      expect(primary().disabled).toBe(false);
+      pay();
+      await settle();
+      expect(keyOf(1)).not.toBe(keyOf(0));
+    });
+
+    it('still payable: offers the payment, PAY keeps its key; after a cancel the key is new', async () => {
+      await payAndReturn(() => order());
+      await settle();
+      expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+      pay();
+      await settle();
+      expect(keyOf(1)).toBe(keyOf(0));
+      const e = new Event('pageshow');
+      Object.defineProperty(e, 'persisted', { value: true });
+      window.dispatchEvent(e);
+      await settle();
+      await cancel();
+      pay();
+      await settle();
+      expect(keyOf(2)).not.toBe(keyOf(0));
+    });
+
+    it('PAY waits for the answer 3 s at most', async () => {
+      const slow = later();
+      await payAndReturn(slow.answer);
+      expect(primary().disabled).toBe(true);
+      await new Promise((r) => setTimeout(r, 2_500));
+      flushSync();
+      expect(primary().disabled).toBe(true);
+      await new Promise((r) => setTimeout(r, 700));
+      flushSync();
+      expect(primary().disabled).toBe(false);
+      slow.give(order());
+      await settle();
+      expect(notice()!.querySelector('a')!.href).toBe(PAY_URL);
+    });
   });
 
   it('an answer that comes after close is not shown in the next opening', async () => {

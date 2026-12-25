@@ -38,7 +38,7 @@
     promoChecking: string; promoApplied: string; promoLine: string; promoRemove: string; promoWait: string; pay: string;
     processing: string; qtyLess: string; qtyMore: string; back: string; ticket: string; pcs: string; stepLeft: string; fillRequired: string; invalidEmail: string;
     priceError: string; consent: string; consentTerms: string; consentPrivacy: string; priceChanged: string; categoryGone: string; noTickets: string;
-    unpaid: { text: string; pay: string; cancel: string; cancelling: string; inProgress: string; error: string; paid: string; changed: string; view: string };
+    unpaid: { text: string; pay: string; cancel: string; cancelling: string; inProgress: string; error: string; paid: string; changed: string; closed: string; view: string };
     marketing: { label: string; labelNoOrg: string; discount: string; note: string };
     errors: Record<ErrorKey, string>;
     goods: { title: string; intro: string; age: string; skip: string; less: string; more: string; total: string; errors: Record<GoodsErrorKey, string> };
@@ -106,9 +106,14 @@
   let ageError = $state(false);
 
   /** The unpaid order of this event found when the dialog opened; `link` is where it can be continued. */
-  let unpaid = $state<{ token: string; state: 'pending' | 'paid' | 'changed'; link: string } | null>(null);
+  let unpaid = $state<{ token: string; state: 'pending' | 'paid' | 'changed' | 'closed'; link: string } | null>(null);
   let cancelling = $state(false);
   let cancelMessage = $state('');
+  /** Back from the payment page: PAY waits for the state of the order it created. */
+  let checking = $state(false);
+  let checkTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The order the current attempt key created: once that order is over, the key must not bring it back. */
+  let keyToken: string | null = null;
   /** Grows on every open and close: an answer that belongs to another opening is dropped. */
   let opening = 0;
   let reads = 0;
@@ -123,6 +128,7 @@
   const sellable = $derived(tiers.filter(isSellable));
   const needsPicker = $derived(sellable.length > 1);
   const unavailable = $derived(sellable.length === 0);
+  const payOff = $derived(paying || cancelling || checking || unavailable);
   const message = $derived(unavailable ? t.noTickets : stepError);
   const tier = $derived<FeedTier | undefined>(tiers.find((x) => x.id === tierId));
   const cap = $derived(tier ? maxQuantity(tier) : 1);
@@ -189,6 +195,7 @@
     chosen = {};
     ageConfirmed = false;
     ageError = false;
+    keyToken = null;
     keys.reset();
   }
 
@@ -204,8 +211,8 @@
 
   async function openFor(id: string) {
     opener = (document.activeElement as HTMLElement | null) ?? null;
-    const wanted = id || sessionId;
-    selectedSessionId = sessions.some((s) => s.id === wanted) ? wanted : (sessions[0]?.id ?? '');
+    // A date that is no longer on sale stays unavailable: another date is never put in its place.
+    selectedSessionId = id || sessionId || (sessions[0]?.id ?? '');
     resetForm();
     tierId = '';
     categoryLost = false;
@@ -213,6 +220,7 @@
     unpaid = null;
     cancelling = false;
     cancelMessage = '';
+    stopChecking();
     const mine = ++opening;
     open = true;
     document.body.classList.add('vino-modal-open');
@@ -292,21 +300,58 @@
   }
 
   /** An order of this event left unpaid in this tab. Never holds the form up; any error means no notice. */
-  async function readUnpaid(mine: number) {
+  async function readUnpaid(mine: number, returned = false) {
     try {
       const token = sessionStorage.getItem(CHECKOUT_TOKEN_KEY);
-      const last = JSON.parse(sessionStorage.getItem(LAST_EVENT_KEY) ?? 'null') as { path?: string } | null;
-      if (!token || last?.path !== eventPath) return;
+      if (!token) return;
       const s = await client.checkoutStatus(token);
       // Another token by now: PAY has just created a new order.
       if (mine !== opening || sessionStorage.getItem(CHECKOUT_TOKEN_KEY) !== token) return;
+      if (s.event?.event_id !== eventId) return;
       const v = viewOf(s.status);
       const link = paymentLink(s.payment_url);
-      if (v === 'pending' && link) unpaid = { token, state: 'pending', link };
-      else if (v === 'cancelled' || v === 'expired') forgetToken(token);
+      const closed = v === 'cancelled' || v === 'expired';
+      if (closed) forgetToken(token);
+      if (closed || v === 'paid' || v === 'refunded') forgetKey(token);
+      if (v === 'pending') {
+        if (link) unpaid = { token, state: 'pending', link };
+        else if (returned) unpaid = null;
+      } else if (returned) {
+        cancelMessage = '';
+        unpaid = { token, state: closed ? 'closed' : v === 'paid' ? 'paid' : 'changed', link: returnUrl };
+        // Its places are back on sale. PAY does not wait for this read.
+        if (closed) void refresh(mine, 'no-store');
+      }
     } catch {
       /* no notice */
     }
+  }
+
+  function stopChecking() {
+    checking = false;
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = null;
+  }
+
+  /** The page came back from the browser's back-forward cache with the dialog open. */
+  async function onReturn() {
+    paying = false;
+    if (open) {
+      const mine = opening;
+      stopChecking();
+      checking = true;
+      checkTimer = setTimeout(stopChecking, 3_000);
+      await readUnpaid(mine, true);
+      if (mine !== opening) return;
+      stopChecking();
+    }
+    if (!paying) await applyDeferred();
+  }
+
+  function forgetKey(token: string) {
+    if (keyToken !== token) return;
+    keyToken = null;
+    keys.reset();
   }
 
   function forgetToken(token: string) {
@@ -329,6 +374,7 @@
       const closed = v === 'cancelled' || v === 'expired';
       if (closed) forgetToken(token);
       if (mine !== opening) return;
+      if (closed || v === 'paid' || v === 'refunded') forgetKey(token);
       cancelling = false;
       if (v === 'pending') {
         cancelMessage = t.unpaid.error;
@@ -592,7 +638,7 @@
 
   /** PAY: from "Your details" when there are no goods, else from the goods step. */
   async function send() {
-    if (paying || cancelling) return;
+    if (paying || cancelling || checking) return;
     stepError = '';
     if (!canPay()) return settleCategory();
     await submit();
@@ -610,11 +656,13 @@
       }
     }
     paying = true;
+    keyToken = null;
     matchBuyer();
     const body = buildRequest();
     const key = keys.keyFor(body);
     try {
       const res = await client.startCheckout(body, key);
+      keyToken = res.checkout_token;
       try {
         sessionStorage.setItem(CHECKOUT_TOKEN_KEY, res.checkout_token);
         sessionStorage.setItem(LAST_EVENT_KEY, JSON.stringify({ path: eventPath, name: eventName }));
@@ -673,13 +721,13 @@
     // Safari restores the page from its back-forward cache after AllPay "back": unfreeze PAY.
     const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
-      paying = false;
-      void applyDeferred();
+      void onReturn();
     };
     document.addEventListener('click', onClick);
     window.addEventListener('keydown', onKey);
     window.addEventListener('pageshow', onShow);
     return () => {
+      stopChecking();
       document.removeEventListener('click', onClick);
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pageshow', onShow);
@@ -703,8 +751,8 @@
 
       {#if unpaid}
         <div class="vino-unpaid" role="status">
-          <p>{unpaid.state === 'pending' ? t.unpaid.text : unpaid.state === 'paid' ? t.unpaid.paid : t.unpaid.changed}</p>
-          <a href={unpaid.link}>{unpaid.state === 'pending' ? t.unpaid.pay : t.unpaid.view}</a>
+          <p>{unpaid.state === 'pending' ? t.unpaid.text : t.unpaid[unpaid.state]}</p>
+          {#if unpaid.state !== 'closed'}<a href={cancelling ? undefined : unpaid.link} aria-disabled={cancelling ? 'true' : undefined}>{unpaid.state === 'pending' ? t.unpaid.pay : t.unpaid.view}</a>{/if}
           {#if unpaid.state === 'pending'}<button type="button" onclick={cancelUnpaid} disabled={cancelling || paying}>{cancelling ? t.unpaid.cancelling : t.unpaid.cancel}</button>{/if}
           {#if cancelMessage}<p class="vino-field-error" role="alert">{cancelMessage}</p>{/if}
         </div>
@@ -730,8 +778,8 @@
           {@render orderSummary()}
           <GoodsStep t={t.goods} {offers} {chosen} onChange={setGoods} {money} imageUrl={client.absolute} showAge={goodsLines.length > 0} {minAge} bind:ageConfirmed {ageError} disabled={paying} />
           {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={paying || cancelling || unavailable}>{paying ? t.processing : t.pay}</button>
-          {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={paying || cancelling || unavailable}>{t.goods.skip}</button>{/if}
+          <button type="button" class="vino-modal-btn-primary" onclick={send} disabled={payOff}>{paying ? t.processing : t.pay}</button>
+          {#if offers}<button type="button" class="vino-modal-back-link vino-goods-skip" onclick={skipGoods} disabled={payOff}>{t.goods.skip}</button>{/if}
           <button type="button" class="vino-modal-back-link" onclick={() => showStep('contacts')} disabled={paying}>{t.back}</button>
         </div>
       {:else}
@@ -804,7 +852,7 @@
           {/if}
 
           {#if message}<div class="vino-step-errors" id="vino-step-error" role="alert">{message}</div>{/if}
-          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={paying || cancelling || unavailable}>{paying ? t.processing : offers ? t.next : t.pay}</button>
+          <button type="button" class="vino-modal-btn-primary" onclick={pay} disabled={payOff}>{paying ? t.processing : offers ? t.next : t.pay}</button>
           {#if needsPicker}<button type="button" class="vino-modal-back-link" onclick={back}>{t.back}</button>{/if}
         </div>
       {/if}

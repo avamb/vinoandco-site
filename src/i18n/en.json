@@ -118,6 +118,7 @@
       "error": "We could not cancel the order. Please try again.",
       "paid": "This order is already paid.",
       "changed": "The order status has changed.",
+      "closed": "Your previous order was closed without payment. You can place a new one.",
       "view": "Open the order"
     },
     "goods": {
@@ -222,13 +223,14 @@
     "orderNumber": "Order number:",
     "ticketsTitle": "Your tickets",
     "ticketPdf": "Ticket %s (PDF)",
-    "pendingSlow": "Your payment is being checked; the tickets will come by e-mail. If nothing arrives within an hour, write to us: %s",
+    "pendingSlow": "Your payment is being checked. Once it is confirmed, the tickets will come by e-mail. If nothing arrives within an hour, write to us: %s",
     "failedTitle": "The payment did not go through",
     "failedText": "No money was taken. You can try to pay again.",
     "retry": "Try again",
     "expiredTitle": "The time to pay has run out",
     "unpaidTitle": "Order not paid yet",
     "unpaidWait": "If you have already paid, wait a minute: the page updates itself.",
+    "unpaidClosing": "The time to pay is running out, we are checking the order.",
     "payNow": "Continue to payment",
     "cancelOrder": "Cancel the order",
     "cancelling": "Cancelling…",
