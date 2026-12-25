@@ -410,6 +410,21 @@ describe('BuyModal: the same attempt after a lost answer', () => {
     expect(nav.go).toHaveBeenCalledTimes(1);
   });
 
+  it('a throwing ad script does not stop the buyer from reaching the payment page', async () => {
+    const begin = vi.spyOn(analytics, 'trackBeginCheckout').mockImplementation(() => {
+      throw new Error('fbq is broken');
+    });
+    routes['checkout/start'] = accepted;
+    open([session([tier()])]);
+    await settle();
+    fill();
+    pay();
+    await settle();
+    begin.mockRestore();
+    expect(nav.go).toHaveBeenCalledWith('https://allpay.test/p');
+    expect(starts()).toHaveLength(1);
+  });
+
   /** The status could not be read when the page came back: PAY has to ask for it itself. */
   async function payAndComeBack(answer: () => Response) {
     let reads = 0;

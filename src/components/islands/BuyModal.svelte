@@ -756,7 +756,11 @@
       // `pricing` is the tickets alone; with goods the order's total is `shop.total`.
       unpaid = null;
       const paid = body.shop_items ? (res.shop?.total ?? body.expected_total ?? orderTotal) : (res.pricing?.total ?? total);
-      trackBeginCheckout(item(), paid, currency);
+      try {
+        trackBeginCheckout(item(), paid, currency);
+      } catch {
+        /* a broken ad script must not keep the buyer from the payment page */
+      }
       nav.go(res.redirect_url);
     } catch (e) {
       attempts.failed(attempt, e instanceof ArenaApiError ? e.status : null);
