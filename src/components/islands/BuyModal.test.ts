@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import BuyModal from './BuyModal.svelte';
 import ru from '../../i18n/ru.json';
+import en from '../../i18n/en.json';
+import he from '../../i18n/he.json';
 import { nav } from '../../lib/purchase.ts';
 import * as analytics from '../../scripts/analytics.ts';
 import type { FeedSession, FeedTier } from '../../arena/types.ts';
@@ -61,7 +63,7 @@ afterEach(() => {
 
 // The funnel dedupes per event and session for the whole module (one page view), so a test
 // that needs fresh beacons uses its own event and session ids.
-function open(sessions: FeedSession[], ids: { eventId?: string; sessionId?: string } = {}) {
+function open(sessions: FeedSession[], ids: { eventId?: string; sessionId?: string } = {}, t: typeof ru = ru) {
   const eventId = ids.eventId ?? 'e1';
   const sessionId = ids.sessionId ?? 's1';
   document.getElementById('buy')!.dataset.session = sessionId;
@@ -69,7 +71,7 @@ function open(sessions: FeedSession[], ids: { eventId?: string; sessionId?: stri
   component = mount(BuyModal as unknown as Component<Record<string, unknown>>, {
     target: document.getElementById('root')!,
     props: {
-      t: ru.modal, lang: 'ru', intl: 'ru-RU', eventId, eventName: 'Премьера', eventPath: '/event/premera/', sessions,
+      t: t.modal, lang: 'ru', intl: 'ru-RU', eventId, eventName: 'Премьера', eventPath: '/event/premera/', sessions,
       apiBase: 'https://api.test', feedToken: 'tok', returnUrl: 'https://new.vinoandco.events/order-status/', sessionId,
     },
   });
@@ -101,7 +103,7 @@ describe('BuyModal', () => {
     open([session([tier()])]);
     await settle();
     expect($('#vino-modal-title').textContent).toBe('Ваши данные');
-    expect($('.vino-modal-timer').textContent).toBe('Ваши места зарезервированы на 19 минут');
+    expect($('.vino-modal-timer').textContent).toBe('После нажатия «ОПЛАТИТЬ» мы держим места 20 минут');
     expect($('.vino-booking-summary').textContent).toContain('Билет');
     expect($('.vino-booking-summary').textContent).toContain('290');
     expect($('#vino-field-phone').getAttribute('placeholder')).toBe('+972');
@@ -111,6 +113,17 @@ describe('BuyModal', () => {
     expect(beacons.every((c) => c.body.surface === 'external_site')).toBe(true);
     expect(beacons[0].body.session_id).toBeUndefined();
     expect(beacons[1].body.session_id).toBe('s1');
+  });
+
+  it.each([
+    ['ru', ru, 'После нажатия «ОПЛАТИТЬ» мы держим места 20 минут'],
+    ['en', en, 'After you press PAY NOW, we hold your places for 20 minutes'],
+    ['he', he, 'לאחר לחיצה על „לתשלום” נשמור את המקומות ל-20 דקות'],
+  ])('%s: the timer line promises a hold only after the pay button, named by its label', async (_, strings, text) => {
+    open([session([tier()])], {}, strings);
+    await settle();
+    expect($('.vino-modal-timer').textContent).toBe(text);
+    expect(text).toContain(strings.modal.pay);
   });
 
   it('a click on "Buy ticket" sends tickets_click before the session opens, and only once per page view', async () => {

@@ -4,9 +4,9 @@
    * (plugin vino-purchase-flow-ux, spec 62 §5.1). Steps: "Select ticket"
    * (category) → "Your details" (quantity, name, phone, e-mail, promo code,
    * mailing tick) → PAY: one `checkout/start` call holds the places, creates
-   * the order and the AllPay page, then the browser goes there. "Seats are
-   * reserved for 19 minutes" is static text, as on WordPress: nothing is held
-   * before PAY.
+   * the order and the AllPay page, then the browser goes there. Nothing is held
+   * before PAY, so the timer line only says how long places are held after it
+   * (HOLD_MINUTES).
    *
    * When the live event detail offers shop goods for the session, "Your
    * details" leads to one more step, "Add to your order", and PAY is there.
@@ -60,6 +60,9 @@
     /** Session preselected on the page. */
     sessionId: string;
   }
+  /** The sales channel's payment window: places are held this long after PAY. Keep in step with the platform channel setting. */
+  const HOLD_MINUTES = 20;
+
   let { t, lang, intl, eventId, eventName, eventPath, sessions: initialSessions, apiBase, feedToken, returnUrl, sessionId }: Props = $props();
 
   // svelte-ignore state_referenced_locally
@@ -881,7 +884,7 @@
               <button type="button" class="vino-qty-btn" aria-label={t.qtyMore} onclick={() => changeQty(qty + 1)} disabled={qty >= cap}>+</button>
             </div>
           </div>
-          <p class="vino-modal-timer">{t.timer}</p>
+          <p class="vino-modal-timer">{t.timer.replace('{pay}', t.pay).replace('{minutes}', String(HOLD_MINUTES))}</p>
           <div class="vino-modal-field">
             <label for="vino-field-fullname">{t.fullName} <span class="vino-req">*</span></label>
             <input type="text" id="vino-field-fullname" placeholder={t.fullNamePlaceholder} autocomplete="name" bind:value={fullName} onblur={matchBuyer} class:vino-input-error={fieldErrors.name} aria-required="true" aria-invalid={fieldErrors.name ? true : undefined} aria-describedby={fieldErrors.name ? "vino-step-error" : undefined} />

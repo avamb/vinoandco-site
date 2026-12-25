@@ -30,13 +30,12 @@
   },
   "ageGate": {
     "title": "Vino&Co",
-    "headline": "הריני להצהיר שאני מעל גיל",
-    "subheadline": "+18",
-    "challenge": "Are you over 18 years of age?",
-    "yes": "מאשר",
-    "no": "לא מאשר",
-    "remember": "Remember me",
-    "error": "You are not old enough to view this content"
+    "headline": "Вам уже есть 18 лет?",
+    "subheadline": "18+",
+    "yes": "Да, мне есть 18",
+    "no": "Нет",
+    "remember": "Запомнить меня",
+    "error": "Этот сайт только для тех, кому уже есть 18 лет."
   },
   "card": {
     "tickets": "Билеты",
@@ -73,7 +72,7 @@
     "selectCategory": "Выберите категорию",
     "next": "Далее →",
     "qty": "КОЛИЧЕСТВО МЕСТ",
-    "timer": "Ваши места зарезервированы на 19 минут",
+    "timer": "После нажатия «{pay}» мы держим места {minutes} минут",
     "fullName": "ИМЯ И ФАМИЛИЯ",
     "fullNamePlaceholder": "Имя Фамилия",
     "phone": "ТЕЛЕФОН",
