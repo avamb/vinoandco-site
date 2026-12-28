@@ -29,7 +29,7 @@ server {
 
     include ${SITE_ROOT}/.nginx/csp-hashes.conf;
     set $vc_api "${ARENA_API_ORIGIN}";
-    set $vc_csp "default-src 'self'; script-src 'self' $csp_script_hashes https://challenges.cloudflare.com https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' $csp_style_hashes; img-src 'self' data: $vc_api https://www.google-analytics.com https://www.googletagmanager.com https://www.facebook.com; font-src 'self'; connect-src 'self' $vc_api https://challenges.cloudflare.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https://www.facebook.com https://connect.facebook.net; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://www.google.com https://maps.google.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'";
+    set $vc_csp "default-src 'self'; script-src 'self' $csp_script_hashes https://challenges.cloudflare.com https://www.googletagmanager.com https://connect.facebook.net; style-src 'self' $csp_style_hashes; img-src 'self' data: $vc_api https://www.google-analytics.com https://www.googletagmanager.com https://www.facebook.com; font-src 'self'; connect-src 'self' $vc_api https://challenges.cloudflare.com https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com https://www.facebook.com https://connect.facebook.net; frame-src https://challenges.cloudflare.com https://www.youtube-nocookie.com https://www.google.com https://maps.google.com https://www.facebook.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self' https://www.facebook.com";
 
     # Build internals are never served.
     location ^~ /.nginx/ { return 404; }
