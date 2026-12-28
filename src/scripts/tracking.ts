@@ -8,7 +8,7 @@ import { trackingAllowed, CONSENT_EVENT } from './consent.ts';
 import { setMatchPixelId } from './matching.ts';
 
 type Gtag = (...args: unknown[]) => void;
-type Fbq = ((...args: unknown[]) => void) & { queue?: unknown[]; loaded?: boolean; version?: string; push?: unknown };
+type Fbq = ((...args: unknown[]) => void) & { queue?: unknown[]; callMethod?: (...args: unknown[]) => void; loaded?: boolean; version?: string; push?: unknown };
 
 declare global {
   interface Window {
@@ -45,8 +45,12 @@ function loadGa4(id: string) {
 function loadPixel(id: string) {
   if (window.fbq) return;
   const fbq: Fbq = function (...args: unknown[]) {
-    fbq.queue!.push(args);
+    // As in Meta's own snippet: fbevents.js reads the queue once, when it loads, and
+    // sets callMethod. Without it every later call (AddToCart, consent revoke) is lost.
+    if (fbq.callMethod) fbq.callMethod(...args);
+    else fbq.queue!.push(args);
   } as Fbq;
+  fbq.push = fbq;
   fbq.queue = [];
   fbq.loaded = true;
   fbq.version = '2.0';
